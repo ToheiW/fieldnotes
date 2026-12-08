@@ -1,6 +1,7 @@
 use fieldnotes_core::{
-    ClassId, CreateClass, CreateInboxItem, CreateObservation, InboxItemId, InboxItemSource,
-    ObservationFilter, ObservationId, SaveReportDraft, Store, StudentId, UpsertStudent, YearMonth,
+    ClassId, CollationGroupType, CreateClass, CreateInboxItem, CreateObservation,
+    GroupObservations, InboxItemId, InboxItemSource, ObservationFilter, ObservationId,
+    SaveReportDraft, Store, StudentId, UpsertStudent, YearMonth,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -65,6 +66,8 @@ struct ListObservationsArgs {
     #[serde(default = "default_true")]
     include_used: bool,
     #[serde(default)]
+    include_duplicates: bool,
+    #[serde(default)]
     starred_only: bool,
 }
 
@@ -85,6 +88,17 @@ struct CreateInboxItemArgs {
 #[derive(Debug, Deserialize)]
 struct ResolveInboxItemArgs {
     inbox_item_id: InboxItemId,
+}
+
+#[derive(Debug, Deserialize)]
+struct GroupObservationsArgs {
+    student_id: StudentId,
+    month: YearMonth,
+    group_type: CollationGroupType,
+    observation_ids: Vec<ObservationId>,
+    summary_text: Option<String>,
+    #[serde(default)]
+    force: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -206,6 +220,7 @@ pub fn list_observations(store: &Store, args: Value) -> ToolDispatchOutcome {
                     until: parsed.until,
                     include_prior_unused: parsed.include_prior_unused,
                     include_used: parsed.include_used,
+                    include_duplicates: parsed.include_duplicates,
                     starred_only: parsed.starred_only,
                     ..Default::default()
                 };
@@ -271,6 +286,28 @@ pub fn resolve_inbox_item(store: &mut Store, args: Value) -> ToolDispatchOutcome
             Err(err) => ToolDispatchOutcome::Result(core_error_to_tool_result(&err)),
         },
         Err(err) => invalid_params("resolve_inbox_item", err),
+    }
+}
+
+pub fn group_observations(store: &mut Store, args: Value) -> ToolDispatchOutcome {
+    match serde_json::from_value::<GroupObservationsArgs>(args) {
+        Ok(parsed) => {
+            let input = GroupObservations {
+                student_id: parsed.student_id,
+                month: parsed.month,
+                group_type: parsed.group_type,
+                observation_ids: parsed.observation_ids,
+                summary_text: parsed.summary_text,
+                force: parsed.force,
+            };
+            match store.group_observations(&input) {
+                Ok(group) => ToolDispatchOutcome::Result(tool_result_ok(&json!({
+                    "group": group
+                }))),
+                Err(err) => ToolDispatchOutcome::Result(core_error_to_tool_result(&err)),
+            }
+        }
+        Err(err) => invalid_params("group_observations", err),
     }
 }
 

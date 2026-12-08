@@ -1,4 +1,5 @@
 mod classes;
+mod collation;
 mod coverage;
 mod domain_tags;
 mod inbox_items;

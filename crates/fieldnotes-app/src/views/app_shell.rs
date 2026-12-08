@@ -45,6 +45,7 @@ pub struct AppShell {
     pub triage_custom_date_input: Entity<InputState>,
     pub report_studio_search_input: Entity<InputState>,
     pub report_editor_input: Entity<TextareaState>,
+    pub progression_summary_input: Entity<InputState>,
     pub(crate) syncing_report_editor: bool,
     pub(crate) report_autosave_generation: u64,
 }
@@ -106,6 +107,8 @@ impl AppShell {
                 .placeholder("Write or refine this Student's monthly narrative Report…")
                 .auto_grow(10, 28)
         });
+        let progression_summary_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Brief growth progression summary…"));
 
         cx.subscribe(
             &quick_capture_text_input,
@@ -167,6 +170,7 @@ impl AppShell {
             triage_custom_date_input,
             report_studio_search_input,
             report_editor_input,
+            progression_summary_input,
             syncing_report_editor: false,
             report_autosave_generation: 0,
         };
@@ -610,6 +614,14 @@ impl AppShell {
             cx.notify();
         } else if self.state.triaging_inbox.is_some() {
             self.state.cancel_triage_inbox_item();
+            cx.notify();
+        } else if self
+            .state
+            .report_studio
+            .editing_progression_summary
+            .is_some()
+        {
+            self.state.report_studio.cancel_edit_progression_summary();
             cx.notify();
         } else if self.state.search.is_active() {
             self.clear_search(window, cx);

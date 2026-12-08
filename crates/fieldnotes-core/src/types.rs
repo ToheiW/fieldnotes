@@ -356,6 +356,70 @@ pub struct StudentWithCoverage {
     pub teacher_edited: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollationGroupType {
+    Progression,
+    DuplicateCluster,
+}
+
+impl CollationGroupType {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Progression => "progression",
+            Self::DuplicateCluster => "duplicate_cluster",
+        }
+    }
+}
+
+impl FromStr for CollationGroupType {
+    type Err = CoreError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "progression" => Ok(Self::Progression),
+            "duplicate_cluster" => Ok(Self::DuplicateCluster),
+            other => Err(CoreError::Validation(format!(
+                "invalid collation group_type '{other}'"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservationGroupRef {
+    pub group_id: GroupId,
+    pub student_id: StudentId,
+    pub month: YearMonth,
+    pub group_type: CollationGroupType,
+    pub summary_text: Option<String>,
+    pub teacher_edited: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollationGroup {
+    pub id: GroupId,
+    pub student_id: StudentId,
+    pub month: YearMonth,
+    pub group_type: CollationGroupType,
+    pub summary_text: Option<String>,
+    pub teacher_edited: bool,
+    pub created_at: String,
+    pub updated_at: String,
+    pub observation_ids: Vec<ObservationId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupObservations {
+    pub student_id: StudentId,
+    pub month: YearMonth,
+    pub group_type: CollationGroupType,
+    pub observation_ids: Vec<ObservationId>,
+    pub summary_text: Option<String>,
+    pub force: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Observation {
     pub id: ObservationId,
@@ -374,6 +438,10 @@ pub struct Observation {
     pub used_in_report: bool,
     #[serde(default)]
     pub used_by_student_ids: Vec<StudentId>,
+    #[serde(default)]
+    pub collation_group: Option<ObservationGroupRef>,
+    #[serde(default)]
+    pub collation_groups: Vec<ObservationGroupRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -410,6 +478,7 @@ pub struct ObservationFilter {
     pub until: Option<String>,
     pub include_prior_unused: bool,
     pub include_used: bool,
+    pub include_duplicates: bool,
     pub starred_only: bool,
     pub domain_tag_ids: Vec<DomainTagId>,
     pub search_query: Option<String>,
@@ -477,6 +546,7 @@ impl Default for ObservationFilter {
             until: None,
             include_prior_unused: false,
             include_used: true,
+            include_duplicates: true,
             starred_only: false,
             domain_tag_ids: Vec::new(),
             search_query: None,

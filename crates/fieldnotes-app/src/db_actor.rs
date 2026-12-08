@@ -157,13 +157,16 @@ pub fn load_report_studio_student(
         month: Some(month),
         include_prior_unused: true,
         include_used: true,
+        include_duplicates: true,
         ..Default::default()
     })?;
+    let collation_groups = store.list_collation_groups(student_id, month)?;
     Ok(ReportStudioStudentData {
         student_id,
         month,
         report,
         previous_report,
         evidence,
+        collation_groups,
     })
 }

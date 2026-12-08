@@ -51,6 +51,15 @@ impl Store {
                           AND o.class_id = ?1
                           AND o.observed_at >= ?2
                           AND o.observed_at < ?3
+                          AND NOT EXISTS (
+                              SELECT 1
+                              FROM collation_group_observations cgo
+                              INNER JOIN collation_groups cg ON cg.id = cgo.group_id
+                              WHERE cgo.observation_id = o.id
+                                AND cgo.student_id = s.id
+                                AND cgo.month = ?4
+                                AND cg.group_type = 'duplicate_cluster'
+                          )
                     ) AS observation_count,
                     r.id AS report_id,
                     r.status AS report_status,

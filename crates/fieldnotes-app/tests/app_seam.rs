@@ -728,3 +728,168 @@ fn report_studio_view_model_transitions_and_student_loader() {
     state.report_studio.mark_copied();
     assert!(state.report_studio.copied_feedback);
 }
+
+#[test]
+fn report_studio_collation_view_model_partitions_progressions_standalone_and_duplicate_clusters() {
+    use fieldnotes_app::db_actor::load_report_studio_student;
+    use fieldnotes_core::{CollationGroupType, CreateObservation, GroupObservations};
+
+    let mut store = Store::open_in_memory().unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let lucas = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Lucas Chen".to_owned(),
+            short_name: "Lucas".to_owned(),
+            nickname: None,
+            pronouns: "he/him".to_owned(),
+            avatar_color: "sky".to_owned(),
+        })
+        .unwrap();
+    let april = YearMonth::new(2026, 4).unwrap();
+
+    let obs_early = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Lucas needed help starting his coat zipper.".to_owned(),
+            student_ids: vec![lucas.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-02T09:00:00Z".to_owned()),
+            tags: vec!["Self-Help".to_owned()],
+        })
+        .unwrap();
+    let obs_later = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Lucas zipped his coat all by himself.".to_owned(),
+            student_ids: vec![lucas.id],
+            is_quote: false,
+            is_milestone: true,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-16T09:00:00Z".to_owned()),
+            tags: vec!["Self-Help".to_owned()],
+        })
+        .unwrap();
+    let obs_dup = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Lucas zipped his coat independently.".to_owned(),
+            student_ids: vec![lucas.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-16T09:05:00Z".to_owned()),
+            tags: vec![],
+        })
+        .unwrap();
+    let obs_quote = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "\"I can do it myself now!\"".to_owned(),
+            student_ids: vec![lucas.id],
+            is_quote: true,
+            is_milestone: false,
+            starred: true,
+            context_text: Some("Cubby area".to_owned()),
+            observed_at: Some("2026-04-18T10:00:00Z".to_owned()),
+            tags: vec!["Language".to_owned()],
+        })
+        .unwrap();
+
+    let prog = store
+        .group_observations(&GroupObservations {
+            student_id: lucas.id,
+            month: april,
+            group_type: CollationGroupType::Progression,
+            observation_ids: vec![obs_later.id, obs_early.id],
+            summary_text: Some("Built full coat-zipping independence.".to_owned()),
+            force: false,
+        })
+        .unwrap();
+    let dup = store
+        .group_observations(&GroupObservations {
+            student_id: lucas.id,
+            month: april,
+            group_type: CollationGroupType::DuplicateCluster,
+            observation_ids: vec![obs_dup.id],
+            summary_text: None,
+            force: false,
+        })
+        .unwrap();
+
+    let snap = load_workspace_snapshot(&store, Some(n2.id), april).unwrap();
+    let mut state = AppState::new(april);
+    state.apply_snapshot(snap);
+    // Coverage Radar excludes the folded duplicate (3 non-duplicate observations).
+    assert_eq!(state.coverage_radar[0].observation_count, 3);
+
+    let student_data = load_report_studio_student(&store, n2.id, lucas.id, april).unwrap();
+    state.select_report_student(lucas.id);
+    state.apply_report_studio_student_data(student_data);
+
+    let collated = state.report_studio.collated_evidence();
+    assert_eq!(collated.progressions.len(), 1);
+    assert_eq!(collated.progressions[0].group.id, prog.id);
+    // Progression members are ordered chronologically oldest-to-newest.
+    let prog_obs_ids: Vec<_> = collated.progressions[0]
+        .observations
+        .iter()
+        .map(|o| o.id)
+        .collect();
+    assert_eq!(prog_obs_ids, vec![obs_early.id, obs_later.id]);
+
+    // Standalone holds only ungrouped observations/quotes.
+    assert_eq!(collated.standalone.len(), 1);
+    assert_eq!(collated.standalone[0].id, obs_quote.id);
+
+    // Duplicate clusters are collapsed by default and toggle cleanly.
+    assert_eq!(collated.duplicate_clusters.len(), 1);
+    assert_eq!(collated.duplicate_clusters[0].group.id, dup.id);
+    assert!(!state.report_studio.is_duplicate_cluster_expanded(dup.id));
+    state
+        .report_studio
+        .toggle_duplicate_cluster_expanded(dup.id);
+    assert!(state.report_studio.is_duplicate_cluster_expanded(dup.id));
+
+    // Inline progression summary edit state transitions.
+    state
+        .report_studio
+        .begin_edit_progression_summary(&collated.progressions[0].group);
+    assert_eq!(
+        state
+            .report_studio
+            .editing_progression_summary
+            .as_ref()
+            .unwrap()
+            .group_id,
+        prog.id
+    );
+    state.report_studio.cancel_edit_progression_summary();
+    assert!(state.report_studio.editing_progression_summary.is_none());
+
+    // Un-folding the duplicate dissolves the cluster, moves obs_dup back to standalone,
+    // prunes expanded_duplicate_clusters, and restores Coverage Radar count to 4.
+    store
+        .remove_observation_from_group(dup.id, obs_dup.id)
+        .unwrap();
+    let snap2 = load_workspace_snapshot(&store, Some(n2.id), april).unwrap();
+    let data2 = load_report_studio_student(&store, n2.id, lucas.id, april).unwrap();
+    state.apply_snapshot(snap2);
+    state.apply_report_studio_student_data(data2);
+
+    assert_eq!(state.coverage_radar[0].observation_count, 4);
+    assert!(!state.report_studio.is_duplicate_cluster_expanded(dup.id));
+    let collated2 = state.report_studio.collated_evidence();
+    assert!(collated2.duplicate_clusters.is_empty());
+    assert_eq!(collated2.standalone.len(), 2);
+}

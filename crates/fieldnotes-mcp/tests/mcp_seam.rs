@@ -63,6 +63,7 @@ fn initialize_notifications_ping_and_tools_list() {
             "list_inbox_items",
             "create_inbox_item",
             "resolve_inbox_item",
+            "group_observations",
             "get_previous_report",
             "save_report_draft",
         ]
@@ -713,6 +714,267 @@ fn report_studio_mcp_tools_coverage_rollover_previous_report_and_overwrite_guard
         forced_payload["report"]["draft_text"],
         "Forced draft overwrite"
     );
+}
+
+#[test]
+fn collation_group_observations_list_metadata_and_override_guards_via_mcp() {
+    use fieldnotes_core::{
+        CollationGroupType, CreateClass, CreateObservation, CreateStudent, GroupObservations,
+        YearMonth,
+    };
+
+    let mut store = Store::open_in_memory().unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let lucas = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Lucas Chen".to_owned(),
+            short_name: "Lucas".to_owned(),
+            nickname: None,
+            pronouns: "he/him".to_owned(),
+            avatar_color: "sky".to_owned(),
+        })
+        .unwrap();
+    let mia = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Mia Lin".to_owned(),
+            short_name: "Mia".to_owned(),
+            nickname: None,
+            pronouns: "she/her".to_owned(),
+            avatar_color: "sage".to_owned(),
+        })
+        .unwrap();
+    let april = YearMonth::new(2026, 4).unwrap();
+
+    let shared_obs = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Lucas and Mia stacked wooden blocks together.".to_owned(),
+            student_ids: vec![lucas.id, mia.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-03T09:00:00Z".to_owned()),
+            tags: vec!["Social".to_owned()],
+        })
+        .unwrap();
+    let lucas_obs_2 = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Lucas explained his block tower plan to a friend.".to_owned(),
+            student_ids: vec![lucas.id],
+            is_quote: false,
+            is_milestone: true,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-14T10:00:00Z".to_owned()),
+            tags: vec!["Social".to_owned()],
+        })
+        .unwrap();
+    let lucas_obs_3 = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Lucas stacked blocks with Mia.".to_owned(),
+            student_ids: vec![lucas.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-03T09:05:00Z".to_owned()),
+            tags: vec![],
+        })
+        .unwrap();
+
+    // Seed a teacher-edited progression on lucas_obs_2 so we can test conflict guards via MCP.
+    let edited_prog = store
+        .group_observations(&GroupObservations {
+            student_id: lucas.id,
+            month: april,
+            group_type: CollationGroupType::Progression,
+            observation_ids: vec![lucas_obs_2.id],
+            summary_text: Some("Initial".to_owned()),
+            force: false,
+        })
+        .unwrap();
+    store
+        .update_progression_summary(edited_prog.id, Some("Teacher-locked summary."))
+        .unwrap();
+
+    let mut server = McpServer::new(store);
+
+    // 1. Fold shared_obs and lucas_obs_3 into a Duplicate Cluster for Lucas via MCP.
+    let dup_resp = call_tool(
+        &mut server,
+        1,
+        "group_observations",
+        json!({
+            "student_id": lucas.id.get(),
+            "month": "2026-04",
+            "group_type": "duplicate_cluster",
+            "observation_ids": [shared_obs.id.get(), lucas_obs_3.id.get()]
+        }),
+    );
+    assert_eq!(dup_resp["result"]["isError"], false);
+    let dup_payload: Value =
+        serde_json::from_str(dup_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(dup_payload["group"]["group_type"], "duplicate_cluster");
+    assert_eq!(
+        dup_payload["group"]["observation_ids"],
+        json!([shared_obs.id.get(), lucas_obs_3.id.get()])
+    );
+
+    // 2. list_observations for Lucas defaults to include_duplicates: false -> excludes folded duplicates,
+    //    and returns per-Student collation_group metadata on lucas_obs_2.
+    let lucas_obs_resp = call_tool(
+        &mut server,
+        2,
+        "list_observations",
+        json!({
+            "student_id": lucas.id.get(),
+            "month": "2026-04"
+        }),
+    );
+    assert_eq!(lucas_obs_resp["result"]["isError"], false);
+    let lucas_obs_payload: Value = serde_json::from_str(
+        lucas_obs_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let lucas_list = lucas_obs_payload["observations"].as_array().unwrap();
+    assert_eq!(lucas_list.len(), 1);
+    assert_eq!(lucas_list[0]["id"], lucas_obs_2.id.get());
+    assert_eq!(
+        lucas_list[0]["collation_group"]["group_type"],
+        "progression"
+    );
+    assert_eq!(
+        lucas_list[0]["collation_group"]["summary_text"],
+        "Teacher-locked summary."
+    );
+    assert_eq!(lucas_list[0]["collation_group"]["teacher_edited"], true);
+
+    // 3. list_observations with include_duplicates: true returns all 3 observations for Lucas.
+    let lucas_all_resp = call_tool(
+        &mut server,
+        3,
+        "list_observations",
+        json!({
+            "student_id": lucas.id.get(),
+            "month": "2026-04",
+            "include_duplicates": true
+        }),
+    );
+    let lucas_all_payload: Value = serde_json::from_str(
+        lucas_all_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        lucas_all_payload["observations"].as_array().unwrap().len(),
+        3
+    );
+
+    // 4. Multi-Student isolation: Mia still sees shared_obs with include_duplicates: false
+    //    and list_students_with_coverage counts 1 for Mia and 1 for Lucas.
+    let mia_obs_resp = call_tool(
+        &mut server,
+        4,
+        "list_observations",
+        json!({
+            "student_id": mia.id.get(),
+            "month": "2026-04",
+            "include_duplicates": false
+        }),
+    );
+    let mia_obs_payload: Value = serde_json::from_str(
+        mia_obs_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let mia_list = mia_obs_payload["observations"].as_array().unwrap();
+    assert_eq!(mia_list.len(), 1);
+    assert_eq!(mia_list[0]["id"], shared_obs.id.get());
+    assert!(mia_list[0]["collation_group"].is_null());
+
+    let cov_resp = call_tool(
+        &mut server,
+        5,
+        "list_students_with_coverage",
+        json!({ "month": "2026-04" }),
+    );
+    let cov_payload: Value =
+        serde_json::from_str(cov_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let students = cov_payload["students"].as_array().unwrap();
+    let lucas_cov = students
+        .iter()
+        .find(|s| s["student"]["id"] == lucas.id.get())
+        .unwrap();
+    let mia_cov = students
+        .iter()
+        .find(|s| s["student"]["id"] == mia.id.get())
+        .unwrap();
+    assert_eq!(lucas_cov["observation_count"], 1);
+    assert_eq!(mia_cov["observation_count"], 1);
+
+    // 5. Attempting to overwrite teacher_edited progression without force returns structured conflict.
+    let conflict_resp = call_tool(
+        &mut server,
+        6,
+        "group_observations",
+        json!({
+            "student_id": lucas.id.get(),
+            "month": "2026-04",
+            "group_type": "progression",
+            "observation_ids": [lucas_obs_2.id.get(), shared_obs.id.get()],
+            "summary_text": "Overwrite attempt"
+        }),
+    );
+    assert_eq!(conflict_resp["result"]["isError"], true);
+    let conflict_payload: Value = serde_json::from_str(
+        conflict_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(conflict_payload["details"]["code"], "collation_conflict");
+    assert_eq!(conflict_payload["details"]["force_required"], true);
+
+    // 6. Passing force: true succeeds.
+    let forced_resp = call_tool(
+        &mut server,
+        7,
+        "group_observations",
+        json!({
+            "student_id": lucas.id.get(),
+            "month": "2026-04",
+            "group_type": "progression",
+            "observation_ids": [lucas_obs_2.id.get(), shared_obs.id.get()],
+            "summary_text": "Forced progression",
+            "force": true
+        }),
+    );
+    assert_eq!(forced_resp["result"]["isError"], false);
+    let forced_payload: Value = serde_json::from_str(
+        forced_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        forced_payload["group"]["summary_text"],
+        "Forced progression"
+    );
+    assert_eq!(forced_payload["group"]["teacher_edited"], false);
 }
 
 fn call_tool(server: &mut McpServer, id: i64, name: &str, arguments: Value) -> Value {

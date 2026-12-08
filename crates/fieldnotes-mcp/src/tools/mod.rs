@@ -30,6 +30,7 @@ pub fn dispatch_tool(store: &mut Store, name: &str, arguments: Value) -> ToolDis
         "list_inbox_items" => handlers::list_inbox_items(store, args),
         "create_inbox_item" => handlers::create_inbox_item(store, args),
         "resolve_inbox_item" => handlers::resolve_inbox_item(store, args),
+        "group_observations" => handlers::group_observations(store, args),
         "get_previous_report" => handlers::get_previous_report(store, args),
         "save_report_draft" => handlers::save_report_draft(store, args),
         unknown => ToolDispatchOutcome::ProtocolError {
@@ -70,6 +71,24 @@ pub(crate) fn core_error_to_tool_result(err: &CoreError) -> Value {
                 "month": month,
                 "status": status,
                 "teacher_edited": teacher_edited,
+                "reason": reason,
+                "force_required": true,
+            })),
+        ),
+        CoreError::CollationConflict {
+            student_id,
+            month,
+            group_id,
+            observation_ids,
+            reason,
+        } => tool_result_err(
+            &err.to_string(),
+            Some(json!({
+                "code": "collation_conflict",
+                "student_id": student_id,
+                "month": month,
+                "group_id": group_id,
+                "observation_ids": observation_ids,
                 "reason": reason,
                 "force_required": true,
             })),

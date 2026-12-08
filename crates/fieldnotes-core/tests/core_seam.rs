@@ -1586,3 +1586,596 @@ fn late_month_rollover_used_filtering_annotations_and_students_with_coverage() {
     assert_eq!(mia_cov.report_status, ReportStatus::Todo);
     assert!(mia_cov.report_id.is_none());
 }
+
+use fieldnotes_core::{
+    CollationGroupType, CoverageStatus, CreateObservation, GroupObservations, ObservationFilter,
+};
+
+#[test]
+fn collation_groups_enforce_per_student_isolation_and_at_most_one_group() {
+    let mut store = Store::open_in_memory().unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let lucas = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Lucas Chen".to_owned(),
+            short_name: "Lucas".to_owned(),
+            nickname: None,
+            pronouns: "he/him".to_owned(),
+            avatar_color: "sky".to_owned(),
+        })
+        .unwrap();
+    let mia = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Mia Lin".to_owned(),
+            short_name: "Mia".to_owned(),
+            nickname: None,
+            pronouns: "she/her".to_owned(),
+            avatar_color: "sage".to_owned(),
+        })
+        .unwrap();
+
+    let april = YearMonth::new(2026, 4).unwrap();
+    let obs_shared = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Lucas and Mia built a tall block bridge together.".to_owned(),
+            student_ids: vec![lucas.id, mia.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: Some("Block Corner".to_owned()),
+            observed_at: Some("2026-04-04T09:00:00Z".to_owned()),
+            tags: vec!["Social".to_owned()],
+        })
+        .unwrap();
+    let obs_lucas_2 = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Lucas invited two friends to add ramps to the block bridge.".to_owned(),
+            student_ids: vec![lucas.id],
+            is_quote: false,
+            is_milestone: true,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-12T10:30:00Z".to_owned()),
+            tags: vec!["Social".to_owned()],
+        })
+        .unwrap();
+    let obs_lucas_dup = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Lucas built a block bridge with Mia.".to_owned(),
+            student_ids: vec![lucas.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-04T09:05:00Z".to_owned()),
+            tags: vec![],
+        })
+        .unwrap();
+    let obs_mia_only = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Mia painted a rainbow independently.".to_owned(),
+            student_ids: vec![mia.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-08T11:00:00Z".to_owned()),
+            tags: vec![],
+        })
+        .unwrap();
+
+    // Reject empty observation_ids or observations not linked to the student.
+    assert!(matches!(
+        store.group_observations(&GroupObservations {
+            student_id: lucas.id,
+            month: april,
+            group_type: CollationGroupType::Progression,
+            observation_ids: vec![],
+            summary_text: Some("Empty".to_owned()),
+            force: false,
+        }),
+        Err(CoreError::Validation(_))
+    ));
+    assert!(matches!(
+        store.group_observations(&GroupObservations {
+            student_id: lucas.id,
+            month: april,
+            group_type: CollationGroupType::Progression,
+            observation_ids: vec![obs_mia_only.id],
+            summary_text: None,
+            force: false,
+        }),
+        Err(CoreError::Validation(_))
+    ));
+
+    // Create a Progression for Lucas with chronological ordering (even when passed out of order).
+    let prog = store
+        .group_observations(&GroupObservations {
+            student_id: lucas.id,
+            month: april,
+            group_type: CollationGroupType::Progression,
+            observation_ids: vec![obs_lucas_2.id, obs_shared.id],
+            summary_text: Some("Growing collaborative leadership in block play.".to_owned()),
+            force: false,
+        })
+        .unwrap();
+    assert_eq!(prog.student_id, lucas.id);
+    assert_eq!(prog.month, april);
+    assert_eq!(prog.group_type, CollationGroupType::Progression);
+    assert_eq!(
+        prog.summary_text.as_deref(),
+        Some("Growing collaborative leadership in block play.")
+    );
+    assert!(!prog.teacher_edited);
+    assert_eq!(prog.observation_ids, vec![obs_shared.id, obs_lucas_2.id]);
+
+    // Create a Duplicate Cluster for Lucas.
+    let dup = store
+        .group_observations(&GroupObservations {
+            student_id: lucas.id,
+            month: april,
+            group_type: CollationGroupType::DuplicateCluster,
+            observation_ids: vec![obs_lucas_dup.id],
+            summary_text: None,
+            force: false,
+        })
+        .unwrap();
+    assert_eq!(dup.group_type, CollationGroupType::DuplicateCluster);
+    assert_eq!(dup.observation_ids, vec![obs_lucas_dup.id]);
+
+    // Multi-Student isolation: Mia has zero groups even though obs_shared is grouped for Lucas.
+    assert!(
+        store
+            .list_collation_groups(mia.id, april)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Mia can independently group obs_shared into her own Progression without affecting Lucas.
+    let mia_prog = store
+        .group_observations(&GroupObservations {
+            student_id: mia.id,
+            month: april,
+            group_type: CollationGroupType::Progression,
+            observation_ids: vec![obs_shared.id, obs_mia_only.id],
+            summary_text: Some("Expressive collaboration and art.".to_owned()),
+            force: false,
+        })
+        .unwrap();
+    assert_eq!(
+        mia_prog.observation_ids,
+        vec![obs_shared.id, obs_mia_only.id]
+    );
+    assert_eq!(
+        store.list_collation_groups(lucas.id, april).unwrap().len(),
+        2
+    );
+
+    // At-most-one-group enforcement: re-collating unlocked MCP group for Lucas cleanly replaces
+    // the old group rather than creating duplicate memberships.
+    let replaced = store
+        .group_observations(&GroupObservations {
+            student_id: lucas.id,
+            month: april,
+            group_type: CollationGroupType::Progression,
+            observation_ids: vec![obs_shared.id, obs_lucas_2.id],
+            summary_text: Some("Refined block-play progression summary.".to_owned()),
+            force: false,
+        })
+        .unwrap();
+    assert_ne!(replaced.id, prog.id);
+    assert_eq!(
+        replaced.summary_text.as_deref(),
+        Some("Refined block-play progression summary.")
+    );
+    let lucas_groups = store.list_collation_groups(lucas.id, april).unwrap();
+    assert_eq!(lucas_groups.len(), 2);
+    assert!(lucas_groups.iter().all(|g| g.id != prog.id));
+    assert!(lucas_groups.iter().any(|g| g.id == replaced.id));
+    assert!(lucas_groups.iter().any(|g| g.id == dup.id));
+}
+
+#[test]
+fn teacher_collation_overrides_survive_mcp_recollation_unless_forced() {
+    let mut store = Store::open_in_memory().unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let lucas = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Lucas Chen".to_owned(),
+            short_name: "Lucas".to_owned(),
+            nickname: None,
+            pronouns: "he/him".to_owned(),
+            avatar_color: "sky".to_owned(),
+        })
+        .unwrap();
+    let april = YearMonth::new(2026, 4).unwrap();
+
+    let obs1 = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Lucas zipped his coat with a reminder.".to_owned(),
+            student_ids: vec![lucas.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-02T09:00:00Z".to_owned()),
+            tags: vec!["Self-Help".to_owned()],
+        })
+        .unwrap();
+    let obs2 = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Lucas zipped his coat independently before outdoor play.".to_owned(),
+            student_ids: vec![lucas.id],
+            is_quote: false,
+            is_milestone: true,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-15T10:00:00Z".to_owned()),
+            tags: vec!["Self-Help".to_owned()],
+        })
+        .unwrap();
+    let obs3 = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Lucas helped zip a friend's coat.".to_owned(),
+            student_ids: vec![lucas.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-20T10:00:00Z".to_owned()),
+            tags: vec!["Self-Help".to_owned()],
+        })
+        .unwrap();
+    let obs_dup = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Lucas zipped coat before going outside.".to_owned(),
+            student_ids: vec![lucas.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-15T10:05:00Z".to_owned()),
+            tags: vec![],
+        })
+        .unwrap();
+
+    // 1. Teacher edits a Progression summary -> marks teacher_edited = true -> MCP re-collation blocked.
+    let prog = store
+        .group_observations(&GroupObservations {
+            student_id: lucas.id,
+            month: april,
+            group_type: CollationGroupType::Progression,
+            observation_ids: vec![obs1.id, obs2.id, obs3.id],
+            summary_text: Some("AI draft summary.".to_owned()),
+            force: false,
+        })
+        .unwrap();
+    let edited = store
+        .update_progression_summary(prog.id, Some("Teacher-refined self-help arc."))
+        .unwrap();
+    assert!(edited.teacher_edited);
+    assert_eq!(
+        edited.summary_text.as_deref(),
+        Some("Teacher-refined self-help arc.")
+    );
+
+    let err = store
+        .group_observations(&GroupObservations {
+            student_id: lucas.id,
+            month: april,
+            group_type: CollationGroupType::Progression,
+            observation_ids: vec![obs1.id, obs2.id],
+            summary_text: Some("Clobber attempt".to_owned()),
+            force: false,
+        })
+        .unwrap_err();
+    assert!(matches!(err, CoreError::CollationConflict { .. }));
+
+    // 2. Teacher removes obs3 from the Progression -> obs3 gets an override marker and group stays teacher_edited.
+    let after_remove = store
+        .remove_observation_from_group(prog.id, obs3.id)
+        .unwrap()
+        .expect("two observations remain");
+    assert!(after_remove.teacher_edited);
+    assert_eq!(after_remove.observation_ids, vec![obs1.id, obs2.id]);
+
+    // MCP cannot re-group obs3 without force: true.
+    let err_removed = store
+        .group_observations(&GroupObservations {
+            student_id: lucas.id,
+            month: april,
+            group_type: CollationGroupType::Progression,
+            observation_ids: vec![obs3.id],
+            summary_text: Some("Re-group removed obs".to_owned()),
+            force: false,
+        })
+        .unwrap_err();
+    assert!(matches!(err_removed, CoreError::CollationConflict { .. }));
+
+    // 3. Teacher un-folds the only duplicate out of a Duplicate Cluster -> cluster dissolves,
+    //    override marker remains durable across MCP re-runs.
+    let dup = store
+        .group_observations(&GroupObservations {
+            student_id: lucas.id,
+            month: april,
+            group_type: CollationGroupType::DuplicateCluster,
+            observation_ids: vec![obs_dup.id],
+            summary_text: None,
+            force: false,
+        })
+        .unwrap();
+    let after_unfold = store
+        .remove_observation_from_group(dup.id, obs_dup.id)
+        .unwrap();
+    assert!(after_unfold.is_none());
+
+    // MCP cannot re-fold obs_dup without force: true.
+    let err_unfold = store
+        .group_observations(&GroupObservations {
+            student_id: lucas.id,
+            month: april,
+            group_type: CollationGroupType::DuplicateCluster,
+            observation_ids: vec![obs_dup.id],
+            summary_text: None,
+            force: false,
+        })
+        .unwrap_err();
+    assert!(matches!(err_unfold, CoreError::CollationConflict { .. }));
+
+    // 4. force: true explicitly overrides both teacher_edited groups and un-fold markers.
+    let forced_dup = store
+        .group_observations(&GroupObservations {
+            student_id: lucas.id,
+            month: april,
+            group_type: CollationGroupType::DuplicateCluster,
+            observation_ids: vec![obs_dup.id],
+            summary_text: None,
+            force: true,
+        })
+        .unwrap();
+    assert!(!forced_dup.teacher_edited);
+    assert_eq!(forced_dup.observation_ids, vec![obs_dup.id]);
+
+    let forced_prog = store
+        .group_observations(&GroupObservations {
+            student_id: lucas.id,
+            month: april,
+            group_type: CollationGroupType::Progression,
+            observation_ids: vec![obs1.id, obs2.id, obs3.id],
+            summary_text: Some("Forced re-collation summary.".to_owned()),
+            force: true,
+        })
+        .unwrap();
+    assert!(!forced_prog.teacher_edited);
+    assert_eq!(forced_prog.observation_ids, vec![obs1.id, obs2.id, obs3.id]);
+}
+
+#[test]
+fn duplicate_clusters_excluded_from_coverage_radar_and_list_observations_per_student() {
+    let mut store = Store::open_in_memory().unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let lucas = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Lucas Chen".to_owned(),
+            short_name: "Lucas".to_owned(),
+            nickname: None,
+            pronouns: "he/him".to_owned(),
+            avatar_color: "sky".to_owned(),
+        })
+        .unwrap();
+    let mia = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Mia Lin".to_owned(),
+            short_name: "Mia".to_owned(),
+            nickname: None,
+            pronouns: "she/her".to_owned(),
+            avatar_color: "sage".to_owned(),
+        })
+        .unwrap();
+    let april = YearMonth::new(2026, 4).unwrap();
+
+    let shared_obs = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Lucas and Mia poured water together at the sensory table.".to_owned(),
+            student_ids: vec![lucas.id, mia.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-03T09:00:00Z".to_owned()),
+            tags: vec!["Inquiry".to_owned()],
+        })
+        .unwrap();
+    let lucas_obs_2 = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Lucas measured water with cups at the sensory table.".to_owned(),
+            student_ids: vec![lucas.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-06T09:00:00Z".to_owned()),
+            tags: vec!["Inquiry".to_owned()],
+        })
+        .unwrap();
+    let lucas_obs_3 = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Lucas predicted which cup held more water.".to_owned(),
+            student_ids: vec![lucas.id],
+            is_quote: false,
+            is_milestone: true,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-12T09:00:00Z".to_owned()),
+            tags: vec!["Inquiry".to_owned()],
+        })
+        .unwrap();
+
+    // Before folding: Lucas has 3 (Good), Mia has 1 (Low).
+    let before = store.list_coverage_radar(n2.id, april).unwrap();
+    assert_eq!(
+        before
+            .iter()
+            .find(|e| e.student.id == lucas.id)
+            .unwrap()
+            .observation_count,
+        3
+    );
+    assert_eq!(
+        before
+            .iter()
+            .find(|e| e.student.id == mia.id)
+            .unwrap()
+            .observation_count,
+        1
+    );
+
+    // Put lucas_obs_2 + lucas_obs_3 in a Progression for Lucas (Progressions STILL count in Coverage Radar).
+    let prog = store
+        .group_observations(&GroupObservations {
+            student_id: lucas.id,
+            month: april,
+            group_type: CollationGroupType::Progression,
+            observation_ids: vec![lucas_obs_2.id, lucas_obs_3.id],
+            summary_text: Some("Water inquiry progression.".to_owned()),
+            force: false,
+        })
+        .unwrap();
+
+    // Fold shared_obs into a Duplicate Cluster for Lucas ONLY.
+    let dup = store
+        .group_observations(&GroupObservations {
+            student_id: lucas.id,
+            month: april,
+            group_type: CollationGroupType::DuplicateCluster,
+            observation_ids: vec![shared_obs.id],
+            summary_text: None,
+            force: false,
+        })
+        .unwrap();
+
+    // Coverage Radar & list_students_with_coverage: Lucas drops to 2 (Low), Mia stays 1 (Low)!
+    let radar = store.list_coverage_radar(n2.id, april).unwrap();
+    let lucas_radar = radar.iter().find(|e| e.student.id == lucas.id).unwrap();
+    let mia_radar = radar.iter().find(|e| e.student.id == mia.id).unwrap();
+    assert_eq!(lucas_radar.observation_count, 2);
+    assert_eq!(lucas_radar.status, CoverageStatus::Low);
+    assert_eq!(mia_radar.observation_count, 1);
+
+    let with_cov = store.list_students_with_coverage(n2.id, april).unwrap();
+    assert_eq!(
+        with_cov
+            .iter()
+            .find(|e| e.student.id == lucas.id)
+            .unwrap()
+            .observation_count,
+        2
+    );
+    assert_eq!(
+        with_cov
+            .iter()
+            .find(|e| e.student.id == mia.id)
+            .unwrap()
+            .observation_count,
+        1
+    );
+
+    // list_observations(include_duplicates: false) excludes shared_obs for Lucas, keeps it for Mia.
+    let lucas_no_dup = store
+        .list_observations(&ObservationFilter {
+            class_id: n2.id,
+            student_id: Some(lucas.id),
+            month: Some(april),
+            include_duplicates: false,
+            ..Default::default()
+        })
+        .unwrap();
+    let lucas_no_dup_ids: Vec<_> = lucas_no_dup.iter().map(|o| o.id).collect();
+    assert_eq!(lucas_no_dup_ids, vec![lucas_obs_3.id, lucas_obs_2.id]);
+    for obs in &lucas_no_dup {
+        let g = obs.collation_group.as_ref().expect("progression metadata");
+        assert_eq!(g.group_id, prog.id);
+        assert_eq!(g.group_type, CollationGroupType::Progression);
+        assert_eq!(
+            g.summary_text.as_deref(),
+            Some("Water inquiry progression.")
+        );
+    }
+
+    // list_observations(include_duplicates: true) returns shared_obs for Lucas with DuplicateCluster metadata.
+    let lucas_with_dup = store
+        .list_observations(&ObservationFilter {
+            class_id: n2.id,
+            student_id: Some(lucas.id),
+            month: Some(april),
+            include_duplicates: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(lucas_with_dup.len(), 3);
+    let folded_shared = lucas_with_dup
+        .iter()
+        .find(|o| o.id == shared_obs.id)
+        .unwrap();
+    let folded_meta = folded_shared.collation_group.as_ref().unwrap();
+    assert_eq!(folded_meta.group_id, dup.id);
+    assert_eq!(folded_meta.group_type, CollationGroupType::DuplicateCluster);
+
+    // For Mia, include_duplicates: false still returns shared_obs with NO collation group.
+    let mia_no_dup = store
+        .list_observations(&ObservationFilter {
+            class_id: n2.id,
+            student_id: Some(mia.id),
+            month: Some(april),
+            include_duplicates: false,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(mia_no_dup.len(), 1);
+    assert_eq!(mia_no_dup[0].id, shared_obs.id);
+    assert!(mia_no_dup[0].collation_group.is_none());
+    assert!(mia_no_dup[0].collation_groups.is_empty());
+
+    // Un-folding shared_obs for Lucas restores Lucas's Coverage Radar count back to 3 (Good).
+    store
+        .remove_observation_from_group(dup.id, shared_obs.id)
+        .unwrap();
+    let after_unfold = store.list_coverage_radar(n2.id, april).unwrap();
+    let lucas_after = after_unfold
+        .iter()
+        .find(|e| e.student.id == lucas.id)
+        .unwrap();
+    assert_eq!(lucas_after.observation_count, 3);
+    assert_eq!(lucas_after.status, CoverageStatus::Good);
+}

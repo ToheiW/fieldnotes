@@ -137,7 +137,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "list_observations",
-            "description": "List Observations for a Class with optional filters for Student, reporting month (YYYY-MM), since/until date bounds, late-prior-month unused rollover (include_prior_unused), include_used, and starred_only. Annotates each Observation with per-Student used_in_report state.",
+            "description": "List Observations for a Class with optional filters for Student, reporting month (YYYY-MM), since/until date bounds, late-prior-month unused rollover (include_prior_unused), include_used, include_duplicates, and starred_only. Annotates each Observation with per-Student used_in_report and collation group metadata.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -168,6 +168,10 @@ pub fn tool_definitions() -> Value {
                     "include_used": {
                         "type": "boolean",
                         "description": "When false, exclude Observations already marked Used in the queried Report scope. Defaults to true."
+                    },
+                    "include_duplicates": {
+                        "type": "boolean",
+                        "description": "When true, include Observations folded into a Duplicate Cluster for the queried (Student, Month). Defaults to false."
                     },
                     "starred_only": {
                         "type": "boolean",
@@ -230,6 +234,44 @@ pub fn tool_definitions() -> Value {
                     }
                 },
                 "required": ["inbox_item_id"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "group_observations",
+            "description": "Create or replace a per-Student monthly Progression or Duplicate Cluster. Scoped strictly to (student_id, month), enforces at-most-one group per (student_id, month, observation_id), and refuses to overwrite teacher-edited groups or un-folded override markers unless force is true.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "student_id": {
+                        "type": "integer",
+                        "description": "Student ID."
+                    },
+                    "month": {
+                        "type": "string",
+                        "description": "Reporting month in YYYY-MM format."
+                    },
+                    "group_type": {
+                        "type": "string",
+                        "enum": ["progression", "duplicate_cluster"],
+                        "description": "Kind of collation group: progression or duplicate_cluster."
+                    },
+                    "observation_ids": {
+                        "type": "array",
+                        "items": { "type": "integer" },
+                        "minItems": 1,
+                        "description": "One or more Observation IDs linked to this Student."
+                    },
+                    "summary_text": {
+                        "type": ["string", "null"],
+                        "description": "Optional brief growth summary (used for Progressions)."
+                    },
+                    "force": {
+                        "type": "boolean",
+                        "description": "Explicitly overwrite teacher-edited groups or un-fold override markers. Defaults to false."
+                    }
+                },
+                "required": ["student_id", "month", "group_type", "observation_ids"],
                 "additionalProperties": false
             }
         },

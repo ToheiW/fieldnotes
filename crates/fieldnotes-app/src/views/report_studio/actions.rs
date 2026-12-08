@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use fieldnotes_core::{ObservationId, ReportStatus, StudentId};
+use fieldnotes_core::{CollationGroup, GroupId, ObservationId, ReportStatus, StudentId};
 use gpui_kit::*;
 
 use crate::db_actor::{load_report_studio_student, load_workspace_snapshot};
@@ -216,6 +216,110 @@ impl AppShell {
                                 this.state.report_studio.mark_saved(&saved_copy);
                             }
                             this.state.apply_snapshot(snapshot);
+                        }
+                        Err(err) => this.state.set_error(err.to_string()),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn toggle_duplicate_cluster_expanded(&mut self, group_id: GroupId, cx: &mut Context<Self>) {
+        self.state
+            .report_studio
+            .toggle_duplicate_cluster_expanded(group_id);
+        cx.notify();
+    }
+
+    pub fn begin_edit_progression_summary(
+        &mut self,
+        group: &CollationGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state
+            .report_studio
+            .begin_edit_progression_summary(group);
+        let initial = group.summary_text.clone().unwrap_or_default();
+        self.progression_summary_input
+            .update(cx, |input, cx| input.set_value(initial, window, cx));
+        cx.notify();
+    }
+
+    pub fn cancel_edit_progression_summary(&mut self, cx: &mut Context<Self>) {
+        self.state.report_studio.cancel_edit_progression_summary();
+        cx.notify();
+    }
+
+    pub fn submit_edit_progression_summary(&mut self, cx: &mut Context<Self>) {
+        let Some(class_id) = self.state.active_class_id else {
+            return;
+        };
+        let Some(student_id) = self.state.report_studio.selected_student_id else {
+            return;
+        };
+        let Some(editing) = self.state.report_studio.editing_progression_summary.clone() else {
+            return;
+        };
+        let summary_text = self.progression_summary_input.read(cx).value().to_string();
+        let month = self.state.active_month;
+        let group_id = editing.group_id;
+
+        let reply_rx = self.db.execute(move |store| {
+            store.update_progression_summary(group_id, Some(&summary_text))?;
+            let snapshot = load_workspace_snapshot(store, Some(class_id), month)?;
+            let student_data = load_report_studio_student(store, class_id, student_id, month)?;
+            Ok((snapshot, student_data))
+        });
+
+        self.state.report_studio.cancel_edit_progression_summary();
+        cx.spawn(async move |weak, cx| {
+            if let Ok(result) = reply_rx.recv_async().await {
+                let _ = weak.update(cx, |this, cx| {
+                    match result {
+                        Ok((snapshot, student_data)) => {
+                            this.state.apply_snapshot(snapshot);
+                            this.state.apply_report_studio_student_data(student_data);
+                        }
+                        Err(err) => this.state.set_error(err.to_string()),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn remove_observation_from_collation_group(
+        &mut self,
+        group_id: GroupId,
+        observation_id: ObservationId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(class_id) = self.state.active_class_id else {
+            return;
+        };
+        let Some(student_id) = self.state.report_studio.selected_student_id else {
+            return;
+        };
+        let month = self.state.active_month;
+
+        let reply_rx = self.db.execute(move |store| {
+            store.remove_observation_from_group(group_id, observation_id)?;
+            let snapshot = load_workspace_snapshot(store, Some(class_id), month)?;
+            let student_data = load_report_studio_student(store, class_id, student_id, month)?;
+            Ok((snapshot, student_data))
+        });
+
+        cx.spawn(async move |weak, cx| {
+            if let Ok(result) = reply_rx.recv_async().await {
+                let _ = weak.update(cx, |this, cx| {
+                    match result {
+                        Ok((snapshot, student_data)) => {
+                            this.state.apply_snapshot(snapshot);
+                            this.state.apply_report_studio_student_data(student_data);
                         }
                         Err(err) => this.state.set_error(err.to_string()),
                     }

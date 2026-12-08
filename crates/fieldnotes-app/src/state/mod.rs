@@ -19,7 +19,8 @@ pub use quick_capture::{
     autocomplete_candidates,
 };
 pub use report_studio::{
-    AutoSaveStatus, ReportStudioState, ReportStudioStudentData, count_words, progress_counts,
+    AutoSaveStatus, CollatedEvidence, CollatedGroupView, ProgressionSummaryEdit, ReportStudioState,
+    ReportStudioStudentData, count_words, partition_student_evidence, progress_counts,
 };
 pub use unsorted::{InboxTriageState, TriageDraftObservation, inbox_source_label};
 
@@ -173,6 +174,9 @@ impl AppState {
         self.report_studio.auto_save_status = AutoSaveStatus::Idle;
         self.report_studio.previous_report = None;
         self.report_studio.student_evidence.clear();
+        self.report_studio.collation_groups.clear();
+        self.report_studio.expanded_duplicate_clusters.clear();
+        self.report_studio.editing_progression_summary = None;
     }
 
     pub fn next_month(&mut self) {
@@ -183,6 +187,9 @@ impl AppState {
         self.report_studio.auto_save_status = AutoSaveStatus::Idle;
         self.report_studio.previous_report = None;
         self.report_studio.student_evidence.clear();
+        self.report_studio.collation_groups.clear();
+        self.report_studio.expanded_duplicate_clusters.clear();
+        self.report_studio.editing_progression_summary = None;
     }
 
     pub fn open_settings(&mut self, tab: SettingsTab) {

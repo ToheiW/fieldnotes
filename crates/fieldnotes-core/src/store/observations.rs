@@ -6,9 +6,9 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params, para
 use crate::error::CoreError;
 use crate::store::Store;
 use crate::types::{
-    ClassId, CreateObservation, DomainTag, DomainTagId, Observation, ObservationFilter,
-    ObservationId, Student, StudentId, UpdateObservation, YearMonth, normalize_date_or_timestamp,
-    normalize_utc_rfc3339, now_utc_rfc3339,
+    ClassId, CollationGroupType, CreateObservation, DomainTag, DomainTagId, GroupId, Observation,
+    ObservationFilter, ObservationGroupRef, ObservationId, Student, StudentId, UpdateObservation,
+    YearMonth, normalize_date_or_timestamp, normalize_utc_rfc3339, now_utc_rfc3339,
 };
 
 const DEFAULT_TAG_COLOR: &str = "stone";
@@ -261,6 +261,45 @@ impl Store {
             sql.push_str(" AND o.starred = 1");
         }
 
+        if !filter.include_duplicates
+            && let Some(month) = filter.month
+        {
+            bound.push(SqlValue::Text(month.to_string()));
+            let dup_month_idx = bound.len();
+            if let Some(student_id) = filter.student_id {
+                bound.push(SqlValue::Integer(student_id.get()));
+                let dup_student_idx = bound.len();
+                sql.push_str(&format!(
+                    " AND NOT EXISTS (
+                        SELECT 1
+                        FROM collation_group_observations cgo
+                        INNER JOIN collation_groups cg ON cg.id = cgo.group_id
+                        WHERE cgo.observation_id = o.id
+                          AND cgo.student_id = ?{dup_student_idx}
+                          AND cgo.month = ?{dup_month_idx}
+                          AND cg.group_type = 'duplicate_cluster'
+                    )"
+                ));
+            } else {
+                sql.push_str(&format!(
+                    " AND EXISTS (
+                        SELECT 1
+                        FROM observation_students os_dup
+                        WHERE os_dup.observation_id = o.id
+                          AND NOT EXISTS (
+                              SELECT 1
+                              FROM collation_group_observations cgo
+                              INNER JOIN collation_groups cg ON cg.id = cgo.group_id
+                              WHERE cgo.observation_id = o.id
+                                AND cgo.student_id = os_dup.student_id
+                                AND cgo.month = ?{dup_month_idx}
+                                AND cg.group_type = 'duplicate_cluster'
+                          )
+                    )"
+                ));
+            }
+        }
+
         for &tag_id in &filter.domain_tag_ids {
             bound.push(SqlValue::Integer(tag_id.get()));
             sql.push_str(&format!(
@@ -425,7 +464,73 @@ impl Store {
             None => !obs.used_by_student_ids.is_empty(),
         };
 
+        obs.collation_groups =
+            self.load_observation_group_refs(obs.id, student_scope, month_scope)?;
+        obs.collation_group = student_scope.and_then(|sid| {
+            obs.collation_groups
+                .iter()
+                .find(|g| g.student_id == sid)
+                .cloned()
+        });
+
         Ok(obs)
+    }
+
+    fn load_observation_group_refs(
+        &self,
+        obs_id: ObservationId,
+        student_scope: Option<StudentId>,
+        month_scope: Option<YearMonth>,
+    ) -> Result<Vec<ObservationGroupRef>, CoreError> {
+        let mut sql = String::from(
+            "SELECT cg.id, cgo.student_id, cgo.month, cg.group_type, cg.summary_text, cg.teacher_edited
+             FROM collation_group_observations cgo
+             INNER JOIN collation_groups cg ON cg.id = cgo.group_id
+             WHERE cgo.observation_id = ?1",
+        );
+        let mut bound: Vec<SqlValue> = vec![SqlValue::Integer(obs_id.get())];
+        if let Some(sid) = student_scope {
+            bound.push(SqlValue::Integer(sid.get()));
+            sql.push_str(&format!(" AND cgo.student_id = ?{}", bound.len()));
+        }
+        if let Some(month) = month_scope {
+            bound.push(SqlValue::Text(month.to_string()));
+            sql.push_str(&format!(" AND cgo.month = ?{}", bound.len()));
+        }
+        sql.push_str(" ORDER BY cgo.student_id ASC, cgo.month ASC, cg.id ASC");
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(bound), |row| {
+            let group_id = GroupId::new(row.get(0)?);
+            let student_id = StudentId::new(row.get(1)?);
+            let month_raw: String = row.get(2)?;
+            let group_type_raw: String = row.get(3)?;
+            let summary_text: Option<String> = row.get(4)?;
+            let teacher_edited = row.get::<_, i64>(5)? != 0;
+            Ok((
+                group_id,
+                student_id,
+                month_raw,
+                group_type_raw,
+                summary_text,
+                teacher_edited,
+            ))
+        })?;
+
+        let mut refs = Vec::new();
+        for row in rows {
+            let (group_id, student_id, month_raw, group_type_raw, summary_text, teacher_edited) =
+                row?;
+            refs.push(ObservationGroupRef {
+                group_id,
+                student_id,
+                month: month_raw.parse::<YearMonth>()?,
+                group_type: group_type_raw.parse::<CollationGroupType>()?,
+                summary_text,
+                teacher_edited,
+            });
+        }
+        Ok(refs)
     }
 }
 
@@ -485,6 +590,8 @@ fn map_observation_base(row: &rusqlite::Row<'_>) -> rusqlite::Result<Observation
         domain_tags: Vec::new(),
         used_in_report: false,
         used_by_student_ids: Vec::new(),
+        collation_group: None,
+        collation_groups: Vec::new(),
     })
 }
 

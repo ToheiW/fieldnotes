@@ -8,10 +8,14 @@ use gpui_kit::*;
 use crate::state::format_local_time_label;
 use crate::theme::{FontSize, Palette, Radius, Spacing, semantic_pill_colors};
 use crate::views::app_shell::AppShell;
+use crate::views::report_studio::collation_cards::{
+    render_duplicate_cluster_card, render_progression_card,
+};
 
 pub fn render_evidence_column(shell: &AppShell, cx: &mut Context<AppShell>) -> impl IntoElement {
     let selected_student = shell.state.selected_report_student().cloned();
     let evidence = shell.state.report_studio.student_evidence.clone();
+    let collated = shell.state.report_studio.collated_evidence();
     let active_month = shell.state.active_month;
     let local_offset = shell.local_offset;
 
@@ -39,8 +43,18 @@ pub fn render_evidence_column(shell: &AppShell, cx: &mut Context<AppShell>) -> i
                 )
                 .into_any_element(),
             Some(student) => {
+                let folded_count: usize = collated
+                    .duplicate_clusters
+                    .iter()
+                    .map(|c| c.observations.len())
+                    .sum();
+                let active_count = evidence.len().saturating_sub(folded_count);
                 let used_count = evidence.iter().filter(|o| o.used_in_report).count();
-                let total_count = evidence.len();
+                let subtitle = if folded_count > 0 {
+                    format!("{used_count} of {active_count} marked Used ✓ · {folded_count} folded")
+                } else {
+                    format!("{used_count} of {active_count} marked Used ✓")
+                };
                 v_flex()
                     .flex_1()
                     .min_h_0()
@@ -65,9 +79,7 @@ pub fn render_evidence_column(shell: &AppShell, cx: &mut Context<AppShell>) -> i
                                         div()
                                             .text_size(FontSize::XS)
                                             .text_color(Palette::text_muted())
-                                            .child(format!(
-                                                "{used_count} of {total_count} marked Used ✓"
-                                            )),
+                                            .child(subtitle),
                                     ),
                             )
                             .child(if student.pronouns.is_empty() {
@@ -107,9 +119,28 @@ pub fn render_evidence_column(shell: &AppShell, cx: &mut Context<AppShell>) -> i
                                 v_flex()
                                     .w_full()
                                     .gap(Spacing::SM)
-                                    .children(evidence.into_iter().map(|obs| {
+                                    .children(collated.progressions.into_iter().map(|prog| {
+                                        render_progression_card(
+                                            shell,
+                                            prog,
+                                            active_month,
+                                            local_offset,
+                                            cx,
+                                        )
+                                    }))
+                                    .children(collated.standalone.into_iter().map(|obs| {
                                         render_evidence_card(obs, active_month, local_offset, cx)
                                     }))
+                                    .children(collated.duplicate_clusters.into_iter().map(
+                                        |cluster| {
+                                            render_duplicate_cluster_card(
+                                                shell,
+                                                cluster,
+                                                local_offset,
+                                                cx,
+                                            )
+                                        },
+                                    ))
                                     .into_any_element()
                             }),
                     )

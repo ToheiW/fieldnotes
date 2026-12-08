@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-use crate::types::{Class, ReportId, ReportStatus, StudentId, YearMonth};
+use crate::types::{Class, GroupId, ObservationId, ReportId, ReportStatus, StudentId, YearMonth};
 
 #[derive(Debug, Error)]
 pub enum CoreError {
@@ -40,6 +40,17 @@ pub enum CoreError {
         month: YearMonth,
         status: ReportStatus,
         teacher_edited: bool,
+        reason: &'static str,
+    },
+
+    #[error(
+        "cannot modify collation for student {student_id} in {month}: {reason}; pass force=true to override"
+    )]
+    CollationConflict {
+        student_id: StudentId,
+        month: YearMonth,
+        group_id: Option<GroupId>,
+        observation_ids: Vec<ObservationId>,
         reason: &'static str,
     },
 
