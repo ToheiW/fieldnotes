@@ -1,6 +1,8 @@
 use thiserror::Error;
 
-use crate::types::{Class, GroupId, ObservationId, ReportId, ReportStatus, StudentId, YearMonth};
+use crate::types::{
+    Class, ClassId, GroupId, ObservationId, ReportId, ReportStatus, StudentId, YearMonth,
+};
 
 #[derive(Debug, Error)]
 pub enum CoreError {
@@ -20,7 +22,10 @@ pub enum CoreError {
     NotFound { entity: &'static str, id: i64 },
 
     #[error("short_name '{short_name}' already exists in class {class_id}")]
-    DuplicateShortName { class_id: i64, short_name: String },
+    DuplicateShortName {
+        class_id: ClassId,
+        short_name: String,
+    },
 
     #[error("domain tag '{name}' already exists")]
     DuplicateDomainTag { name: String },

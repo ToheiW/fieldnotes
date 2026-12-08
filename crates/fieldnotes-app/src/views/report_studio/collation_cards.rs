@@ -5,9 +5,10 @@ use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::state::{CollatedGroupView, format_local_time_label};
-use crate::theme::{FontSize, Palette, Radius, Spacing, semantic_pill_colors};
+use crate::state::{CollatedGroupView, format_local_date_time_label};
+use crate::theme::{FontSize, Palette, Radius, Spacing};
 use crate::views::app_shell::AppShell;
+use crate::views::components::{domain_tag_pills, evidence_metadata_row};
 
 pub fn render_progression_card(
     shell: &AppShell,
@@ -151,9 +152,6 @@ fn render_progression_member(
 ) -> AnyElement {
     let obs_id = obs.id;
     let is_used = obs.used_in_report;
-    let is_rollover = !obs.observed_at.starts_with(&active_month.to_string());
-    let date_prefix = obs.observed_at.get(0..10).unwrap_or("");
-    let time_label = format_local_time_label(&obs.observed_at, local_offset);
 
     v_flex()
         .w_full()
@@ -176,58 +174,7 @@ fn render_progression_member(
                 .w_full()
                 .justify_between()
                 .items_center()
-                .child(
-                    h_flex()
-                        .gap(Spacing::XS)
-                        .items_center()
-                        .child(
-                            div()
-                                .text_size(FontSize::XS)
-                                .text_color(Palette::text_muted())
-                                .child(format!("{date_prefix} · {time_label}")),
-                        )
-                        .child(if obs.is_quote {
-                            div()
-                                .px(px(6.0))
-                                .py(px(1.0))
-                                .rounded(Radius::PILL)
-                                .bg(Palette::quote_border())
-                                .text_size(FontSize::XS)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(Palette::text_primary())
-                                .child("Quote")
-                                .into_any_element()
-                        } else {
-                            div().into_any_element()
-                        })
-                        .child(if obs.is_milestone {
-                            div()
-                                .px(px(6.0))
-                                .py(px(1.0))
-                                .rounded(Radius::PILL)
-                                .bg(Palette::milestone_bg())
-                                .text_size(FontSize::XS)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(Palette::milestone_fg())
-                                .child("Milestone")
-                                .into_any_element()
-                        } else {
-                            div().into_any_element()
-                        })
-                        .child(if is_rollover {
-                            div()
-                                .px(px(6.0))
-                                .py(px(1.0))
-                                .rounded(Radius::PILL)
-                                .bg(Palette::surface_subtle())
-                                .text_size(FontSize::XS)
-                                .text_color(Palette::text_secondary())
-                                .child("Prior Month")
-                                .into_any_element()
-                        } else {
-                            div().into_any_element()
-                        }),
-                )
+                .child(evidence_metadata_row(&obs, active_month, local_offset))
                 .child(
                     h_flex()
                         .gap(Spacing::XS)
@@ -268,23 +215,7 @@ fn render_progression_member(
                 .text_color(Palette::text_primary())
                 .child(obs.raw_text),
         )
-        .child(
-            h_flex()
-                .flex_wrap()
-                .gap(Spacing::XS)
-                .items_center()
-                .children(obs.domain_tags.into_iter().map(|tag| {
-                    let (tag_bg, tag_fg) = semantic_pill_colors(&tag.color_token);
-                    div()
-                        .px(px(6.0))
-                        .py(px(1.0))
-                        .rounded(Radius::PILL)
-                        .bg(tag_bg)
-                        .text_color(tag_fg)
-                        .text_size(FontSize::XS)
-                        .child(format!("#{}", tag.name))
-                })),
-        )
+        .child(domain_tag_pills(&obs.domain_tags))
         .into_any_element()
 }
 
@@ -358,8 +289,8 @@ pub fn render_duplicate_cluster_card(
             el.child(v_flex().w_full().gap(Spacing::XS).children(
                 view.observations.into_iter().map(|obs| {
                     let obs_id = obs.id;
-                    let date_prefix = obs.observed_at.get(0..10).unwrap_or("");
-                    let time_label = format_local_time_label(&obs.observed_at, local_offset);
+                    let timestamp_label =
+                        format_local_date_time_label(&obs.observed_at, local_offset);
                     v_flex()
                         .w_full()
                         .p(Spacing::SM)
@@ -377,7 +308,7 @@ pub fn render_duplicate_cluster_card(
                                     div()
                                         .text_size(FontSize::XS)
                                         .text_color(Palette::text_muted())
-                                        .child(format!("{date_prefix} · {time_label}")),
+                                        .child(timestamp_label),
                                 )
                                 .child(
                                     Button::new(SharedString::from(format!(

@@ -4,6 +4,10 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::error::CoreError;
 use crate::store::Store;
+use crate::store::helpers::{
+    deduplicate_observation_ids as dedup_ids, normalize_optional,
+    validate_observations_belong_to_student,
+};
 use crate::types::{
     CollationGroup, CollationGroupType, GroupId, GroupObservations, ObservationId, StudentId,
     YearMonth, now_utc_rfc3339,
@@ -370,13 +374,7 @@ fn map_group_base(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<CollationG
 }
 
 fn deduplicate_observation_ids(ids: &[ObservationId]) -> Result<Vec<ObservationId>, CoreError> {
-    let mut seen = HashSet::new();
-    let mut deduped = Vec::new();
-    for &id in ids {
-        if seen.insert(id) {
-            deduped.push(id);
-        }
-    }
+    let deduped = dedup_ids(ids);
     if deduped.is_empty() {
         return Err(CoreError::Validation(
             "collation group must include at least one observation".to_owned(),
@@ -386,43 +384,5 @@ fn deduplicate_observation_ids(ids: &[ObservationId]) -> Result<Vec<ObservationI
 }
 
 fn normalize_optional_summary(raw: Option<&str>) -> Option<String> {
-    raw.map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-}
-
-fn validate_observations_belong_to_student(
-    tx: &Transaction<'_>,
-    student_id: StudentId,
-    observation_ids: &[ObservationId],
-) -> Result<(), CoreError> {
-    for &obs_id in observation_ids {
-        let exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM observations WHERE id = ?1)",
-            params![obs_id.get()],
-            |row| row.get(0),
-        )?;
-        if !exists {
-            return Err(CoreError::NotFound {
-                entity: "observation",
-                id: obs_id.get(),
-            });
-        }
-        let linked: bool = tx.query_row(
-            "SELECT EXISTS(
-                SELECT 1 FROM observation_students
-                WHERE observation_id = ?1 AND student_id = ?2
-            )",
-            params![obs_id.get(), student_id.get()],
-            |row| row.get(0),
-        )?;
-        if !linked {
-            return Err(CoreError::Validation(format!(
-                "observation {} is not linked to student {}",
-                obs_id.get(),
-                student_id.get()
-            )));
-        }
-    }
-    Ok(())
+    normalize_optional(raw)
 }

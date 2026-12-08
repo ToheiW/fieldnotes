@@ -1,10 +1,12 @@
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::state::{AppMode, SettingsTab};
 use crate::theme::{FontSize, Palette, Radius, Spacing};
 use crate::views::app_shell::AppShell;
+use crate::views::components::error_banner;
 use crate::views::daily_log::render_daily_log;
 use crate::views::report_studio::render_report_studio;
 
@@ -14,6 +16,11 @@ pub fn render_workspace(shell: &AppShell, cx: &mut Context<AppShell>) -> impl In
     let month_label = shell.state.active_month.display_label();
     let target = shell.state.settings.coverage_radar_target;
     let mode = shell.state.mode;
+    let global_error = if shell.state.settings_open {
+        None
+    } else {
+        shell.state.status_error.clone()
+    };
 
     v_flex()
         .flex_1()
@@ -22,6 +29,9 @@ pub fn render_workspace(shell: &AppShell, cx: &mut Context<AppShell>) -> impl In
         .p(Spacing::XL)
         .gap(Spacing::LG)
         .bg(Palette::canvas())
+        .when_some(global_error, |this, err| {
+            this.child(error_banner("workspace-dismiss-error", err, cx))
+        })
         .child(match active_class {
             None => render_empty_class_card(cx).into_any_element(),
             Some(class) => v_flex()

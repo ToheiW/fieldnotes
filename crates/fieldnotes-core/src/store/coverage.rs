@@ -2,9 +2,10 @@ use rusqlite::params;
 
 use crate::error::CoreError;
 use crate::store::Store;
+use crate::store::helpers::map_student;
 use crate::types::{
-    ClassId, CoverageRadarEntry, CoverageStatus, ReportId, ReportStatus, Student, StudentId,
-    StudentWithCoverage, YearMonth,
+    ClassId, CoverageRadarEntry, CoverageStatus, ReportId, ReportStatus, StudentWithCoverage,
+    YearMonth,
 };
 
 impl Store {
@@ -74,18 +75,7 @@ impl Store {
         let rows = stmt.query_map(
             params![class_id.get(), start, end_exclusive, month_str],
             |row| {
-                let student = Student {
-                    id: StudentId::new(row.get(0)?),
-                    class_id: ClassId::new(row.get(1)?),
-                    full_name: row.get(2)?,
-                    short_name: row.get(3)?,
-                    nickname: row.get(4)?,
-                    pronouns: row.get(5)?,
-                    avatar_color: row.get(6)?,
-                    active: row.get::<_, i64>(7)? != 0,
-                    created_at: row.get(8)?,
-                    updated_at: row.get(9)?,
-                };
+                let student = map_student(row)?;
                 let count_raw: i64 = row.get(10)?;
                 let observation_count = u32::try_from(count_raw).unwrap_or(0);
                 let report_id: Option<i64> = row.get(11)?;

@@ -977,6 +977,73 @@ fn collation_group_observations_list_metadata_and_override_guards_via_mcp() {
     assert_eq!(forced_payload["group"]["teacher_edited"], false);
 }
 
+#[test]
+fn mcp_rejects_unknown_fields_and_preserves_omitted_nickname_on_upsert() {
+    let store = Store::open_in_memory().unwrap();
+    let mut server = McpServer::new(store);
+
+    // Unknown field on list_classes returns JSON-RPC ERR_INVALID_PARAMS (-32602).
+    let bad_resp = call_tool(
+        &mut server,
+        1,
+        "list_classes",
+        json!({ "include_archved": true }),
+    );
+    assert_eq!(bad_resp["error"]["code"], -32602);
+
+    let _ = call_tool(
+        &mut server,
+        2,
+        "create_class",
+        json!({ "name": "N2", "academic_year": "2026" }),
+    );
+
+    // Create student with nickname "Lu".
+    let created = call_tool(
+        &mut server,
+        3,
+        "upsert_students",
+        json!({
+            "students": [
+                { "full_name": "Lucas Tan", "short_name": "Lucas", "nickname": "Lu" }
+            ]
+        }),
+    );
+    let created_payload: Value =
+        serde_json::from_str(created["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(created_payload["students"][0]["nickname"], "Lu");
+
+    // Upsert omitting `nickname` preserves "Lu".
+    let preserved = call_tool(
+        &mut server,
+        4,
+        "upsert_students",
+        json!({
+            "students": [
+                { "full_name": "Lucas Tan", "short_name": "Lucas", "pronouns": "he/him" }
+            ]
+        }),
+    );
+    let preserved_payload: Value =
+        serde_json::from_str(preserved["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(preserved_payload["students"][0]["nickname"], "Lu");
+
+    // Upsert with explicit `"nickname": null` clears it.
+    let cleared = call_tool(
+        &mut server,
+        5,
+        "upsert_students",
+        json!({
+            "students": [
+                { "full_name": "Lucas Tan", "short_name": "Lucas", "nickname": null }
+            ]
+        }),
+    );
+    let cleared_payload: Value =
+        serde_json::from_str(cleared["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(cleared_payload["students"][0]["nickname"].is_null());
+}
+
 fn call_tool(server: &mut McpServer, id: i64, name: &str, arguments: Value) -> Value {
     let line = json!({
         "jsonrpc": "2.0",

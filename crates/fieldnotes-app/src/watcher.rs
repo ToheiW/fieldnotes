@@ -41,7 +41,7 @@ impl DbWatcher {
 
         let (ping_tx, ping_rx) = flume::unbounded::<()>();
 
-        let _ = thread::Builder::new()
+        thread::Builder::new()
             .name("fieldnotes-db-watcher".to_owned())
             .spawn(move || {
                 loop {
@@ -64,7 +64,8 @@ impl DbWatcher {
                         Err(flume::RecvTimeoutError::Disconnected) => return,
                     }
                 }
-            });
+            })
+            .map_err(notify::Error::io)?;
 
         let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
             if let Ok(event) = res

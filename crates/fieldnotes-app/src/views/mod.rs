@@ -1,4 +1,5 @@
 pub mod app_shell;
+pub mod components;
 pub mod daily_log;
 pub mod daily_log_sidebar;
 pub mod observation_card;

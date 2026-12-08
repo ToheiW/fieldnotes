@@ -3,7 +3,10 @@ use std::time::Duration;
 use fieldnotes_core::{CollationGroup, GroupId, ObservationId, ReportStatus, StudentId};
 use gpui_kit::*;
 
-use crate::db_actor::{load_report_studio_student, load_workspace_snapshot};
+use crate::db_actor::{
+    DraftSaveOutcome, load_report_studio_student, load_workspace_snapshot,
+    save_teacher_report_draft_checked,
+};
 use crate::views::app_shell::AppShell;
 
 impl AppShell {
@@ -101,19 +104,27 @@ impl AppShell {
         };
         let month = self.state.active_month;
         let reply_rx = self.db.execute(move |store| {
-            store.toggle_observation_used(student_id, month, observation_id, used)?;
+            let updated_report =
+                store.toggle_observation_used(student_id, month, observation_id, used)?;
             let snapshot = load_workspace_snapshot(store, Some(class_id), month)?;
             let student_data = load_report_studio_student(store, class_id, student_id, month)?;
-            Ok((snapshot, student_data))
+            Ok((updated_report, snapshot, student_data))
         });
 
         cx.spawn(async move |weak, cx| {
             if let Ok(result) = reply_rx.recv_async().await {
                 let _ = weak.update(cx, |this, cx| {
                     match result {
-                        Ok((snapshot, student_data)) => {
-                            this.state.apply_snapshot(snapshot);
-                            this.state.apply_report_studio_student_data(student_data);
+                        Ok((updated_report, snapshot, student_data)) => {
+                            this.state
+                                .report_studio
+                                .acknowledge_disk_metadata(&updated_report);
+                            if this.state.apply_snapshot(snapshot) {
+                                this.pending_editor_sync = true;
+                            }
+                            if this.state.apply_report_studio_student_data(student_data) {
+                                this.pending_editor_sync = true;
+                            }
                         }
                         Err(err) => this.state.set_error(err.to_string()),
                     }
@@ -204,24 +215,43 @@ impl AppShell {
         };
         let month = self.state.active_month;
         let text_to_save = self.state.report_studio.draft_text.clone();
+        let expected_disk_text = self.state.report_studio.last_saved_text.clone();
         self.state.report_studio.mark_saving();
         cx.notify();
 
         let reply_rx = self.db.execute(move |store| {
-            let saved_report = store.save_teacher_report_draft(student_id, month, &text_to_save)?;
+            let outcome = save_teacher_report_draft_checked(
+                store,
+                student_id,
+                month,
+                &text_to_save,
+                &expected_disk_text,
+            )?;
             let snapshot = load_workspace_snapshot(store, Some(class_id), month)?;
-            Ok((saved_report, snapshot))
+            Ok((outcome, snapshot))
         });
 
         cx.spawn(async move |weak, cx| {
             if let Ok(result) = reply_rx.recv_async().await {
                 let _ = weak.update(cx, |this, cx| {
                     match result {
-                        Ok((saved_report, snapshot)) => {
+                        Ok((DraftSaveOutcome::Saved(saved_report), snapshot)) => {
                             if this.state.report_studio.selected_student_id == Some(student_id)
                                 && this.state.active_month == month
                             {
                                 this.state.report_studio.mark_saved_report(&saved_report);
+                            }
+                            if this.state.apply_snapshot(snapshot) {
+                                this.pending_editor_sync = true;
+                            }
+                        }
+                        Ok((DraftSaveOutcome::Conflict(disk_report), snapshot)) => {
+                            if this.state.report_studio.selected_student_id == Some(student_id)
+                                && this.state.active_month == month
+                            {
+                                this.state
+                                    .report_studio
+                                    .record_external_conflict(&disk_report);
                             }
                             if this.state.apply_snapshot(snapshot) {
                                 this.pending_editor_sync = true;
@@ -300,21 +330,7 @@ impl AppShell {
         });
 
         self.state.report_studio.cancel_edit_progression_summary();
-        cx.spawn(async move |weak, cx| {
-            if let Ok(result) = reply_rx.recv_async().await {
-                let _ = weak.update(cx, |this, cx| {
-                    match result {
-                        Ok((snapshot, student_data)) => {
-                            this.state.apply_snapshot(snapshot);
-                            this.state.apply_report_studio_student_data(student_data);
-                        }
-                        Err(err) => this.state.set_error(err.to_string()),
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        self.apply_report_studio_reply(reply_rx, cx);
     }
 
     pub fn remove_observation_from_collation_group(
@@ -338,20 +354,6 @@ impl AppShell {
             Ok((snapshot, student_data))
         });
 
-        cx.spawn(async move |weak, cx| {
-            if let Ok(result) = reply_rx.recv_async().await {
-                let _ = weak.update(cx, |this, cx| {
-                    match result {
-                        Ok((snapshot, student_data)) => {
-                            this.state.apply_snapshot(snapshot);
-                            this.state.apply_report_studio_student_data(student_data);
-                        }
-                        Err(err) => this.state.set_error(err.to_string()),
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        self.apply_report_studio_reply(reply_rx, cx);
     }
 }

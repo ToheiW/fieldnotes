@@ -58,7 +58,7 @@ impl TriageDraftObservation {
 pub struct InboxTriageState {
     pub inbox_item_id: InboxItemId,
     pub original_text: String,
-    pub drafts: Vec<TriageDraftObservation>,
+    drafts: Vec<TriageDraftObservation>,
     pub active_draft_index: usize,
     pub error: Option<String>,
 }
@@ -79,18 +79,23 @@ impl InboxTriageState {
     }
 
     #[must_use]
-    pub fn active_draft(&self) -> &TriageDraftObservation {
-        let idx = self
-            .active_draft_index
-            .min(self.drafts.len().saturating_sub(1));
-        &self.drafts[idx]
+    pub fn drafts(&self) -> &[TriageDraftObservation] {
+        &self.drafts
     }
 
-    pub fn active_draft_mut(&mut self) -> &mut TriageDraftObservation {
+    #[must_use]
+    pub fn active_draft(&self) -> Option<&TriageDraftObservation> {
         let idx = self
             .active_draft_index
             .min(self.drafts.len().saturating_sub(1));
-        &mut self.drafts[idx]
+        self.drafts.get(idx)
+    }
+
+    pub fn active_draft_mut(&mut self) -> Option<&mut TriageDraftObservation> {
+        let idx = self
+            .active_draft_index
+            .min(self.drafts.len().saturating_sub(1));
+        self.drafts.get_mut(idx)
     }
 
     pub fn add_split(&mut self, today_iso: &str) {
@@ -205,7 +210,7 @@ impl InboxTriageState {
 pub const fn inbox_source_label(source: InboxItemSource) -> &'static str {
     match source {
         InboxItemSource::QuickCapture => "Quick Capture",
-        InboxItemSource::ManualPaste => "Pasted Dump",
+        InboxItemSource::ManualPaste => "Manual Paste",
         InboxItemSource::Mcp => "MCP Ingest",
     }
 }

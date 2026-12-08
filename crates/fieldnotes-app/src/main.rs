@@ -11,18 +11,8 @@ fn current_year_month_and_offset() -> (YearMonth, UtcOffset) {
     // Capture local offset on the main thread before spawning background worker threads.
     let now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
     let ym = YearMonth::new(now.year().clamp(1900, 9999) as u16, u8::from(now.month()))
-        .unwrap_or_else(|_| YearMonth::new(2026, 1).unwrap_or_else(|_| unreachable_fallback()));
+        .unwrap_or(YearMonth::FALLBACK);
     (ym, now.offset())
-}
-
-fn unreachable_fallback() -> YearMonth {
-    match "2026-01".parse::<YearMonth>() {
-        Ok(ym) => ym,
-        Err(_) => {
-            // YearMonth::new(2026, 1) is always valid; avoid unwrap/expect to satisfy clippy lints.
-            std::process::abort()
-        }
-    }
 }
 
 fn main() -> anyhow::Result<()> {

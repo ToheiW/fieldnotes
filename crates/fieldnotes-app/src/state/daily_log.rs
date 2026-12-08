@@ -105,7 +105,28 @@ pub fn format_local_time_label(observed_at: &str, local_offset: UtcOffset) -> St
     let Ok(dt) = OffsetDateTime::parse(observed_at, &Rfc3339) else {
         return observed_at.to_owned();
     };
+    format_time_12h(dt.to_offset(local_offset))
+}
+
+/// Formats an Observation's UTC RFC 3339 timestamp to a local date + time label
+/// (e.g. `2026-04-15 · 9:15 PM`) derived from a single local-offset `OffsetDateTime`.
+#[must_use]
+pub fn format_local_date_time_label(observed_at: &str, local_offset: UtcOffset) -> String {
+    let Ok(dt) = OffsetDateTime::parse(observed_at, &Rfc3339) else {
+        return observed_at.to_owned();
+    };
     let local = dt.to_offset(local_offset);
+    let date = local.date();
+    let time_label = format_time_12h(local);
+    format!(
+        "{:04}-{:02}-{:02} · {time_label}",
+        date.year(),
+        u8::from(date.month()),
+        date.day()
+    )
+}
+
+fn format_time_12h(local: OffsetDateTime) -> String {
     let hour24 = local.hour();
     let minute = local.minute();
     let (hour12, meridiem) = match hour24 {

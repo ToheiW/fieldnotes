@@ -1,0 +1,304 @@
+use fieldnotes_core::{DomainTag, InboxItem, Student, StudentId};
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::Input;
+use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use crate::state::InboxTriageState;
+use crate::theme::{FontSize, Palette, Radius, Spacing, semantic_pill_colors};
+use crate::views::app_shell::AppShell;
+use crate::views::components::{date_choice_picker, toggle_pill};
+
+pub(super) fn render_triage_panel(
+    shell: &AppShell,
+    item: &InboxItem,
+    triage: &InboxTriageState,
+    students: &[Student],
+    domain_tags: &[DomainTag],
+    cx: &mut Context<AppShell>,
+) -> impl IntoElement {
+    let Some(draft) = triage.active_draft().cloned() else {
+        return div().into_any_element();
+    };
+    let draft_count = triage.drafts().len();
+    let active_idx = triage.active_draft_index;
+    let error = triage.error.clone();
+
+    v_flex()
+        .w_full()
+        .p(Spacing::LG)
+        .gap(Spacing::MD)
+        .rounded(Radius::LG)
+        .bg(Palette::surface())
+        .border_1()
+        .border_color(Palette::accent())
+        .child(
+            v_flex()
+                .gap(Spacing::XS)
+                .p(Spacing::SM)
+                .rounded(Radius::SM)
+                .bg(Palette::surface_subtle())
+                .child(
+                    div()
+                        .text_size(FontSize::XS)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(Palette::text_muted())
+                        .child("Original Unsorted Note"),
+                )
+                .child(
+                    div()
+                        .text_size(FontSize::SM)
+                        .text_color(Palette::text_secondary())
+                        .child(item.raw_text.clone()),
+                ),
+        )
+        .when_some(error, |this, err| {
+            this.child(
+                div()
+                    .w_full()
+                    .px(Spacing::MD)
+                    .py(Spacing::SM)
+                    .rounded(Radius::SM)
+                    .bg(Palette::danger_soft())
+                    .text_color(Palette::danger())
+                    .text_size(FontSize::SM)
+                    .child(err),
+            )
+        })
+        .child(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .gap(Spacing::XS)
+                .items_center()
+                .children((0..draft_count).map(|idx| {
+                    let is_active = idx == active_idx;
+                    let mut tab = div()
+                        .id(SharedString::from(format!("triage-tab-{idx}")))
+                        .px(Spacing::SM)
+                        .py(Spacing::XS)
+                        .rounded(Radius::SM)
+                        .cursor_pointer()
+                        .text_size(FontSize::XS)
+                        .font_weight(FontWeight::MEDIUM)
+                        .border_1()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_triage_draft(idx, window, cx);
+                        }));
+                    if is_active {
+                        tab = tab
+                            .bg(Palette::accent_soft())
+                            .text_color(Palette::accent())
+                            .border_color(Palette::accent());
+                    } else {
+                        tab = tab
+                            .bg(Palette::surface())
+                            .text_color(Palette::text_secondary())
+                            .border_color(Palette::border());
+                    }
+                    tab.child(format!("Observation {}", idx + 1))
+                }))
+                .child(
+                    Button::new("triage-add-split-btn")
+                        .ghost()
+                        .small()
+                        .label("+ Split")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.add_triage_split(window, cx);
+                        })),
+                )
+                .when(draft_count > 1, |this| {
+                    this.child(
+                        Button::new("triage-remove-split-btn")
+                            .ghost()
+                            .small()
+                            .label("Remove Split")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.remove_triage_split(active_idx, window, cx);
+                            })),
+                    )
+                }),
+        )
+        .child(Input::new(&shell.triage_text_input).cleanable(true))
+        .child(render_triage_student_chips(
+            students,
+            &draft.student_ids,
+            cx,
+        ))
+        .child(render_triage_tag_chips(domain_tags, &draft.tags, cx))
+        .child(
+            h_flex()
+                .w_full()
+                .gap(Spacing::SM)
+                .items_center()
+                .child(toggle_pill(
+                    "triage-toggle-quote",
+                    "Quote",
+                    draft.is_quote,
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(t) = this.state.triaging_inbox.as_mut()
+                            && let Some(d) = t.active_draft_mut()
+                        {
+                            d.is_quote = !d.is_quote;
+                            cx.notify();
+                        }
+                    }),
+                ))
+                .child(toggle_pill(
+                    "triage-toggle-milestone",
+                    "Milestone",
+                    draft.is_milestone,
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(t) = this.state.triaging_inbox.as_mut()
+                            && let Some(d) = t.active_draft_mut()
+                        {
+                            d.is_milestone = !d.is_milestone;
+                            cx.notify();
+                        }
+                    }),
+                ))
+                .child(toggle_pill(
+                    "triage-toggle-starred",
+                    "Starred",
+                    draft.starred,
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(t) = this.state.triaging_inbox.as_mut()
+                            && let Some(d) = t.active_draft_mut()
+                        {
+                            d.starred = !d.starred;
+                            cx.notify();
+                        }
+                    }),
+                )),
+        )
+        .child(Input::new(&shell.triage_context_input))
+        .child(date_choice_picker(
+            "triage-date",
+            draft.date_choice,
+            &shell.triage_custom_date_input,
+            |this, choice, _| {
+                if let Some(t) = this.state.triaging_inbox.as_mut()
+                    && let Some(d) = t.active_draft_mut()
+                {
+                    d.date_choice = choice;
+                }
+            },
+            cx,
+        ))
+        .child(
+            h_flex()
+                .w_full()
+                .pt(Spacing::SM)
+                .justify_end()
+                .gap(Spacing::SM)
+                .border_t_1()
+                .border_color(Palette::border())
+                .child(
+                    Button::new("triage-cancel-btn")
+                        .ghost()
+                        .small()
+                        .label("Cancel")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.cancel_triage_inbox_item();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("triage-submit-btn")
+                        .primary()
+                        .small()
+                        .label(if draft_count == 1 {
+                            "Create Observation & Resolve".to_owned()
+                        } else {
+                            format!("Create {draft_count} Observations & Resolve")
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.submit_triage_inbox_item(window, cx);
+                        })),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_triage_student_chips(
+    students: &[Student],
+    selected: &[StudentId],
+    cx: &mut Context<AppShell>,
+) -> impl IntoElement {
+    h_flex()
+        .flex_wrap()
+        .gap(Spacing::XS)
+        .children(students.iter().map(|student| {
+            let id = student.id;
+            let is_selected = selected.contains(&id);
+            let (bg, fg) = semantic_pill_colors(&student.avatar_color);
+            let mut chip = div()
+                .id(SharedString::from(format!("triage-student-{id}")))
+                .px(Spacing::SM)
+                .py(px(3.0))
+                .rounded(Radius::PILL)
+                .cursor_pointer()
+                .text_size(FontSize::XS)
+                .font_weight(FontWeight::MEDIUM)
+                .border_1()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(t) = this.state.triaging_inbox.as_mut()
+                        && let Some(d) = t.active_draft_mut()
+                    {
+                        d.toggle_student(id);
+                        cx.notify();
+                    }
+                }));
+            if is_selected {
+                chip = chip.bg(bg).text_color(fg).border_color(Palette::accent());
+            } else {
+                chip = chip
+                    .bg(Palette::surface_subtle())
+                    .text_color(Palette::text_secondary())
+                    .border_color(Palette::border());
+            }
+            chip.child(student.short_name.clone())
+        }))
+}
+
+fn render_triage_tag_chips(
+    domain_tags: &[DomainTag],
+    selected: &[String],
+    cx: &mut Context<AppShell>,
+) -> impl IntoElement {
+    h_flex()
+        .flex_wrap()
+        .gap(Spacing::XS)
+        .children(domain_tags.iter().map(|tag| {
+            let name = tag.name.clone();
+            let is_selected = selected.iter().any(|t| t.eq_ignore_ascii_case(&name));
+            let (bg, fg) = semantic_pill_colors(&tag.color_token);
+            let mut chip = div()
+                .id(SharedString::from(format!("triage-tag-{}", tag.id)))
+                .px(Spacing::SM)
+                .py(px(3.0))
+                .rounded(Radius::PILL)
+                .cursor_pointer()
+                .text_size(FontSize::XS)
+                .font_weight(FontWeight::MEDIUM)
+                .border_1()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(t) = this.state.triaging_inbox.as_mut()
+                        && let Some(d) = t.active_draft_mut()
+                    {
+                        d.toggle_tag(&name);
+                        cx.notify();
+                    }
+                }));
+            if is_selected {
+                chip = chip.bg(bg).text_color(fg).border_color(Palette::accent());
+            } else {
+                chip = chip
+                    .bg(Palette::surface())
+                    .text_color(Palette::text_muted())
+                    .border_color(Palette::border());
+            }
+            chip.child(format!("#{}", tag.name))
+        }))
+}

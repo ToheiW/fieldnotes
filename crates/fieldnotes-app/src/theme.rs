@@ -87,6 +87,10 @@ impl Palette {
     pub fn overlay_scrim() -> Hsla {
         gpui_kit::hsla(0.0, 0.0, 0.1, 0.25)
     }
+
+    pub fn transparent() -> Hsla {
+        gpui_kit::transparent_black()
+    }
 }
 
 pub const AVATAR_COLOR_TOKENS: &[&str] =

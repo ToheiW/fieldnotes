@@ -2,6 +2,10 @@ use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::error::CoreError;
 use crate::store::Store;
+use crate::store::helpers::{
+    is_unique_constraint, map_student, normalize_color_or_default, normalize_optional,
+    normalize_required,
+};
 use crate::types::{
     ClassId, CreateStudent, Student, StudentId, UpdateStudent, UpsertStudent, now_utc_rfc3339,
 };
@@ -167,19 +171,32 @@ impl Store {
         for input in inputs {
             let full_name = normalize_required(&input.full_name, "full_name")?;
             let short_name = normalize_required(&input.short_name, "short_name")?;
-            let nickname = normalize_optional(input.nickname.as_deref());
 
-            let existing: Option<(i64, String, String, i64)> = tx
+            let existing: Option<(i64, Option<String>, String, String, i64)> = tx
                 .query_row(
-                    "SELECT id, pronouns, avatar_color, active
+                    "SELECT id, nickname, pronouns, avatar_color, active
                      FROM students
                      WHERE class_id = ?1 AND lower(short_name) = lower(?2)",
                     params![class_id.get(), short_name],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                        ))
+                    },
                 )
                 .optional()?;
 
-            if let Some((existing_id, old_pronouns, old_avatar, old_active)) = existing {
+            if let Some((existing_id, old_nickname, old_pronouns, old_avatar, old_active)) =
+                existing
+            {
+                let nickname = match &input.nickname {
+                    Some(explicit) => normalize_optional(explicit.as_deref()),
+                    None => old_nickname,
+                };
                 let pronouns = input
                     .pronouns
                     .as_deref()
@@ -209,6 +226,10 @@ impl Store {
                 )?;
                 upserted_ids.push(StudentId::new(existing_id));
             } else {
+                let nickname = input
+                    .nickname
+                    .as_ref()
+                    .and_then(|explicit| normalize_optional(explicit.as_deref()));
                 let pronouns = input
                     .pronouns
                     .as_deref()
@@ -250,21 +271,6 @@ impl Store {
     }
 }
 
-fn map_student(row: &rusqlite::Row<'_>) -> rusqlite::Result<Student> {
-    Ok(Student {
-        id: StudentId::new(row.get(0)?),
-        class_id: ClassId::new(row.get(1)?),
-        full_name: row.get(2)?,
-        short_name: row.get(3)?,
-        nickname: row.get(4)?,
-        pronouns: row.get(5)?,
-        avatar_color: row.get(6)?,
-        active: row.get::<_, i64>(7)? != 0,
-        created_at: row.get(8)?,
-        updated_at: row.get(9)?,
-    })
-}
-
 fn map_student_unique_error(
     err: rusqlite::Error,
     class_id: ClassId,
@@ -272,7 +278,7 @@ fn map_student_unique_error(
 ) -> CoreError {
     if is_unique_constraint(&err) {
         CoreError::DuplicateShortName {
-            class_id: class_id.get(),
+            class_id,
             short_name: short_name.to_owned(),
         }
     } else {
@@ -280,34 +286,6 @@ fn map_student_unique_error(
     }
 }
 
-fn is_unique_constraint(err: &rusqlite::Error) -> bool {
-    matches!(
-        err,
-        rusqlite::Error::SqliteFailure(code, _)
-            if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
-    )
-}
-
-fn normalize_required(value: &str, field: &str) -> Result<String, CoreError> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Err(CoreError::Validation(format!("{field} cannot be empty")));
-    }
-    Ok(trimmed.to_owned())
-}
-
-fn normalize_optional(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-}
-
 fn normalize_avatar_color(value: &str) -> String {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        DEFAULT_AVATAR_COLOR.to_owned()
-    } else {
-        trimmed.to_owned()
-    }
+    normalize_color_or_default(value, DEFAULT_AVATAR_COLOR)
 }

@@ -202,6 +202,27 @@ impl ReportStudioState {
         self.mark_saved(&report.draft_text);
     }
 
+    /// Advances the tracked `disk_updated_at` after a non-text report mutation
+    /// (such as toggling `Used ✓` or changing report status) so subsequent reloads
+    /// do not misclassify our own timestamp bump as an external draft conflict.
+    pub fn acknowledge_disk_metadata(&mut self, report: &Report) {
+        if self.selected_student_id == Some(report.student_id)
+            && report.draft_text == self.last_saved_text
+        {
+            self.disk_updated_at = Some(report.updated_at.clone());
+        }
+    }
+
+    /// Surfaces an external conflict detected during an optimistic draft save.
+    pub fn record_external_conflict(&mut self, disk_report: &Report) {
+        self.external_conflict = Some(ExternalReportConflict {
+            disk_draft_text: disk_report.draft_text.clone(),
+            disk_status: disk_report.status,
+            disk_updated_at: disk_report.updated_at.clone(),
+        });
+        self.auto_save_status = AutoSaveStatus::Unsaved;
+    }
+
     /// Adopts the externally committed disk draft, clears the conflict banner and dirty flag,
     /// and returns the adopted text so the UI can sync the editor buffer.
     pub fn resolve_conflict_reload(&mut self) -> Option<String> {
@@ -335,9 +356,8 @@ impl ReportStudioState {
             return changed;
         }
 
-        let disk_changed =
-            disk_text != self.last_saved_text || disk_updated_at != self.disk_updated_at.as_deref();
-        if disk_changed && disk_text != self.draft_text {
+        let disk_text_changed = disk_text != self.last_saved_text;
+        if disk_text_changed && disk_text != self.draft_text {
             let (status, updated_at) = disk_report.map_or_else(
                 || (ReportStatus::Todo, String::new()),
                 |r| (r.status, r.updated_at.clone()),
@@ -347,6 +367,8 @@ impl ReportStudioState {
                 disk_status: status,
                 disk_updated_at: updated_at,
             });
+        } else if !disk_text_changed {
+            self.disk_updated_at = disk_updated_at.map(str::to_owned);
         }
         false
     }

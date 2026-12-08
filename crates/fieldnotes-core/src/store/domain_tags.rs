@@ -2,6 +2,7 @@ use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::error::CoreError;
 use crate::store::Store;
+use crate::store::helpers::{is_unique_constraint, normalize_color_or_default, normalize_required};
 use crate::types::{DomainTag, DomainTagId};
 
 const DEFAULT_TAG_COLOR: &str = "stone";
@@ -138,30 +139,15 @@ fn map_domain_tag(row: &rusqlite::Row<'_>) -> rusqlite::Result<DomainTag> {
 }
 
 fn normalize_tag_name(name: &str) -> Result<String, CoreError> {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return Err(CoreError::Validation(
-            "domain tag name cannot be empty".to_owned(),
-        ));
-    }
-    Ok(trimmed.to_owned())
+    normalize_required(name, "domain tag name")
 }
 
 fn normalize_color_token(token: &str) -> String {
-    let trimmed = token.trim();
-    if trimmed.is_empty() {
-        DEFAULT_TAG_COLOR.to_owned()
-    } else {
-        trimmed.to_owned()
-    }
+    normalize_color_or_default(token, DEFAULT_TAG_COLOR)
 }
 
 fn map_tag_unique_error(err: rusqlite::Error, name: &str) -> CoreError {
-    if matches!(
-        err,
-        rusqlite::Error::SqliteFailure(code, _)
-            if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
-    ) {
+    if is_unique_constraint(&err) {
         CoreError::DuplicateDomainTag {
             name: name.to_owned(),
         }

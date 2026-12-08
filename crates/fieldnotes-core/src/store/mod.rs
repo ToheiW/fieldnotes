@@ -2,6 +2,7 @@ mod classes;
 mod collation;
 mod coverage;
 mod domain_tags;
+mod helpers;
 mod inbox_items;
 mod observations;
 mod reports;
@@ -69,10 +70,12 @@ pub fn resolve_db_path() -> Result<PathBuf, CoreError> {
 }
 
 fn apply_pragmas(conn: &Connection) -> Result<(), CoreError> {
+    // busy_timeout must run before journal_mode = WAL so concurrent openers wait
+    // instead of failing immediately with SQLITE_BUSY.
     conn.execute_batch(
         "PRAGMA foreign_keys = ON;
-         PRAGMA journal_mode = WAL;
          PRAGMA busy_timeout = 5000;
+         PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;",
     )?;
     Ok(())

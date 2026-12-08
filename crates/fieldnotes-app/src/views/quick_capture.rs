@@ -5,15 +5,16 @@ use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::state::{AutocompleteSuggestions, QuickCaptureDateChoice, autocomplete_candidates};
+use crate::state::{AutocompleteSuggestions, autocomplete_candidates};
 use crate::theme::{FontSize, Palette, Radius, Spacing, semantic_pill_colors};
 use crate::views::app_shell::AppShell;
+use crate::views::components::{date_choice_picker, toggle_pill};
 
 pub fn render_quick_capture_modal(
     shell: &AppShell,
     cx: &mut Context<AppShell>,
 ) -> impl IntoElement {
-    let active_students: Vec<_> = shell.state.active_students().into_iter().cloned().collect();
+    let active_students = shell.state.active_students_owned();
     let domain_tags = shell.state.domain_tags.clone();
     let qc = &shell.state.quick_capture;
 
@@ -25,6 +26,7 @@ pub fn render_quick_capture_modal(
     let is_milestone = qc.is_milestone;
     let starred = qc.starred;
     let date_choice = qc.date_choice;
+    let autocomplete_index = qc.autocomplete_index;
     let error = qc.error.clone();
     let selected_ids = qc.selected_student_ids.clone();
     let has_students = !selected_ids.is_empty() || !parsed.student_ids.is_empty();
@@ -49,6 +51,9 @@ pub fn render_quick_capture_modal(
                 .border_1()
                 .border_color(Palette::border_strong())
                 .shadow_lg()
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    this.handle_quick_capture_key_down(event, window, cx);
+                }))
                 .child(
                     h_flex()
                         .w_full()
@@ -68,7 +73,7 @@ pub fn render_quick_capture_modal(
                                     div()
                                         .text_size(FontSize::XS)
                                         .text_color(Palette::text_muted())
-                                        .child("Type @Student to tag children and #tag for Domain Tags"),
+                                        .child("Type @Student or #tag · Tab/Enter to autocomplete · ⌘Enter to save"),
                                 ),
                         )
                         .child(
@@ -96,7 +101,7 @@ pub fn render_quick_capture_modal(
                     )
                 })
                 .child(Input::new(&shell.quick_capture_text_input).cleanable(true))
-                .child(render_autocomplete_bar(suggestions, cx))
+                .child(render_autocomplete_bar(suggestions, autocomplete_index, cx))
                 .child(render_student_chips(
                     &active_students,
                     &selected_ids,
@@ -148,7 +153,15 @@ pub fn render_quick_capture_modal(
                         )
                         .child(Input::new(&shell.quick_capture_context_input)),
                 )
-                .child(render_date_picker(shell, date_choice, cx))
+                .child(date_choice_picker(
+                    "qc-date",
+                    date_choice,
+                    &shell.quick_capture_custom_date_input,
+                    |this, choice, _| {
+                        this.state.quick_capture.set_date_choice(choice);
+                    },
+                    cx,
+                ))
                 .child(
                     h_flex()
                         .w_full()
@@ -202,72 +215,101 @@ pub fn render_quick_capture_modal(
 
 fn render_autocomplete_bar(
     suggestions: AutocompleteSuggestions,
+    selected_idx: usize,
     cx: &mut Context<AppShell>,
 ) -> impl IntoElement {
     match suggestions {
         AutocompleteSuggestions::None => div().into_any_element(),
-        AutocompleteSuggestions::Students(students) => h_flex()
-            .flex_wrap()
-            .gap(Spacing::XS)
-            .p(Spacing::SM)
-            .rounded(Radius::MD)
-            .bg(Palette::surface_subtle())
-            .border_1()
-            .border_color(Palette::border())
-            .children(students.into_iter().map(|student| {
-                let student_for_click = student.clone();
-                let label = match &student.nickname {
-                    Some(nick) => format!("@{} ({nick})", student.short_name),
-                    None => format!("@{}", student.short_name),
-                };
-                let (bg, fg) = semantic_pill_colors(&student.avatar_color);
-                div()
-                    .id(SharedString::from(format!("qc-ac-student-{}", student.id)))
-                    .px(Spacing::SM)
-                    .py(px(3.0))
-                    .rounded(Radius::PILL)
-                    .bg(bg)
-                    .text_color(fg)
-                    .text_size(FontSize::XS)
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.apply_quick_capture_student_autocomplete(
-                            &student_for_click,
-                            window,
-                            cx,
-                        );
-                    }))
-                    .child(label)
-            }))
-            .into_any_element(),
-        AutocompleteSuggestions::Tags(tags) => h_flex()
-            .flex_wrap()
-            .gap(Spacing::XS)
-            .p(Spacing::SM)
-            .rounded(Radius::MD)
-            .bg(Palette::surface_subtle())
-            .border_1()
-            .border_color(Palette::border())
-            .children(tags.into_iter().map(|tag| {
-                let tag_name = tag.name.clone();
-                let (bg, fg) = semantic_pill_colors(&tag.color_token);
-                div()
-                    .id(SharedString::from(format!("qc-ac-tag-{}", tag.id)))
-                    .px(Spacing::SM)
-                    .py(px(3.0))
-                    .rounded(Radius::PILL)
-                    .bg(bg)
-                    .text_color(fg)
-                    .text_size(FontSize::XS)
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.apply_quick_capture_tag_autocomplete(&tag_name, window, cx);
-                    }))
-                    .child(format!("#{}", tag.name))
-            }))
-            .into_any_element(),
+        AutocompleteSuggestions::Students(students) => {
+            let active_idx = selected_idx.min(students.len().saturating_sub(1));
+            h_flex()
+                .flex_wrap()
+                .gap(Spacing::XS)
+                .p(Spacing::SM)
+                .rounded(Radius::MD)
+                .bg(Palette::surface_subtle())
+                .border_1()
+                .border_color(Palette::border())
+                .children(students.into_iter().enumerate().map(|(idx, student)| {
+                    let student_for_click = student.clone();
+                    let is_highlighted = idx == active_idx;
+                    let label = match &student.nickname {
+                        Some(nick) => format!("@{} ({nick})", student.short_name),
+                        None => format!("@{}", student.short_name),
+                    };
+                    let (bg, fg) = semantic_pill_colors(&student.avatar_color);
+                    div()
+                        .id(SharedString::from(format!("qc-ac-student-{}", student.id)))
+                        .px(Spacing::SM)
+                        .py(px(3.0))
+                        .rounded(Radius::PILL)
+                        .bg(bg)
+                        .text_color(fg)
+                        .text_size(FontSize::XS)
+                        .font_weight(if is_highlighted {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .border_1()
+                        .border_color(if is_highlighted {
+                            Palette::accent()
+                        } else {
+                            Palette::transparent()
+                        })
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.apply_quick_capture_student_autocomplete(
+                                &student_for_click,
+                                window,
+                                cx,
+                            );
+                        }))
+                        .child(label)
+                }))
+                .into_any_element()
+        }
+        AutocompleteSuggestions::Tags(tags) => {
+            let active_idx = selected_idx.min(tags.len().saturating_sub(1));
+            h_flex()
+                .flex_wrap()
+                .gap(Spacing::XS)
+                .p(Spacing::SM)
+                .rounded(Radius::MD)
+                .bg(Palette::surface_subtle())
+                .border_1()
+                .border_color(Palette::border())
+                .children(tags.into_iter().enumerate().map(|(idx, tag)| {
+                    let tag_name = tag.name.clone();
+                    let is_highlighted = idx == active_idx;
+                    let (bg, fg) = semantic_pill_colors(&tag.color_token);
+                    div()
+                        .id(SharedString::from(format!("qc-ac-tag-{}", tag.id)))
+                        .px(Spacing::SM)
+                        .py(px(3.0))
+                        .rounded(Radius::PILL)
+                        .bg(bg)
+                        .text_color(fg)
+                        .text_size(FontSize::XS)
+                        .font_weight(if is_highlighted {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .border_1()
+                        .border_color(if is_highlighted {
+                            Palette::accent()
+                        } else {
+                            Palette::transparent()
+                        })
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.apply_quick_capture_tag_autocomplete(&tag_name, window, cx);
+                        }))
+                        .child(format!("#{}", tag.name))
+                }))
+                .into_any_element()
+        }
     }
 }
 
@@ -297,7 +339,7 @@ fn render_student_chips(
                     let mut chip = div()
                         .id(SharedString::from(format!("qc-chip-{}", id)))
                         .px(Spacing::SM)
-                        .py(px(4.0))
+                        .py(Spacing::XS)
                         .rounded(Radius::PILL)
                         .cursor_pointer()
                         .text_size(FontSize::XS)
@@ -320,118 +362,4 @@ fn render_student_chips(
                     chip.child(student.short_name.clone())
                 })),
         )
-}
-
-fn render_date_picker(
-    shell: &AppShell,
-    date_choice: QuickCaptureDateChoice,
-    cx: &mut Context<AppShell>,
-) -> impl IntoElement {
-    h_flex()
-        .w_full()
-        .gap(Spacing::SM)
-        .items_center()
-        .child(
-            div()
-                .text_size(FontSize::XS)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(Palette::text_secondary())
-                .child("When:"),
-        )
-        .child(date_choice_pill(
-            "qc-date-today",
-            "Today",
-            date_choice == QuickCaptureDateChoice::Today,
-            QuickCaptureDateChoice::Today,
-            cx,
-        ))
-        .child(date_choice_pill(
-            "qc-date-yesterday",
-            "Yesterday",
-            date_choice == QuickCaptureDateChoice::Yesterday,
-            QuickCaptureDateChoice::Yesterday,
-            cx,
-        ))
-        .child(date_choice_pill(
-            "qc-date-custom",
-            "Custom date",
-            date_choice == QuickCaptureDateChoice::Custom,
-            QuickCaptureDateChoice::Custom,
-            cx,
-        ))
-        .when(date_choice == QuickCaptureDateChoice::Custom, |this| {
-            this.child(
-                div()
-                    .w(px(140.0))
-                    .child(Input::new(&shell.quick_capture_custom_date_input)),
-            )
-        })
-}
-
-fn date_choice_pill(
-    id: &'static str,
-    label: &'static str,
-    active: bool,
-    choice: QuickCaptureDateChoice,
-    cx: &mut Context<AppShell>,
-) -> impl IntoElement {
-    let mut el = div()
-        .id(id)
-        .px(Spacing::SM)
-        .py(px(4.0))
-        .rounded(Radius::SM)
-        .cursor_pointer()
-        .text_size(FontSize::XS)
-        .font_weight(FontWeight::MEDIUM)
-        .border_1()
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.state.quick_capture.set_date_choice(choice);
-            cx.notify();
-        }));
-
-    if active {
-        el = el
-            .bg(Palette::accent_soft())
-            .text_color(Palette::accent())
-            .border_color(Palette::accent());
-    } else {
-        el = el
-            .bg(Palette::surface())
-            .text_color(Palette::text_secondary())
-            .border_color(Palette::border());
-    }
-
-    el.child(label)
-}
-
-fn toggle_pill(
-    id: &'static str,
-    label: &'static str,
-    active: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let mut el = div()
-        .id(id)
-        .px(Spacing::MD)
-        .py(px(4.0))
-        .rounded(Radius::PILL)
-        .cursor_pointer()
-        .text_size(FontSize::XS)
-        .font_weight(FontWeight::MEDIUM)
-        .border_1()
-        .on_click(on_click);
-
-    if active {
-        el = el
-            .bg(Palette::accent_soft())
-            .text_color(Palette::accent())
-            .border_color(Palette::accent());
-    } else {
-        el = el
-            .bg(Palette::surface())
-            .text_color(Palette::text_secondary())
-            .border_color(Palette::border());
-    }
-
-    el.child(label)
 }

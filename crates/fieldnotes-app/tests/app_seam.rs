@@ -532,10 +532,10 @@ fn quick_capture_zero_student_routes_to_inbox_and_unsorted_triage_view_model_spl
     {
         let triage = state.triaging_inbox.as_mut().unwrap();
         assert_eq!(triage.inbox_item_id, paste_item.id);
-        assert_eq!(triage.drafts.len(), 1);
+        assert_eq!(triage.drafts().len(), 1);
 
         // Configure split #1 (Mia, Milestone, Self-Help, Yesterday).
-        let d0 = triage.active_draft_mut();
+        let d0 = triage.active_draft_mut().unwrap();
         d0.raw_text = "Poured her own water without spilling.".to_owned();
         d0.toggle_student(mia.id);
         d0.toggle_tag("Self-Help");
@@ -545,9 +545,9 @@ fn quick_capture_zero_student_routes_to_inbox_and_unsorted_triage_view_model_spl
 
         // Add split #2 (Leo, Quote, Starred, Custom date, @mention in text).
         triage.add_split("2026-04-15");
-        assert_eq!(triage.drafts.len(), 2);
+        assert_eq!(triage.drafts().len(), 2);
         assert_eq!(triage.active_draft_index, 1);
-        let d1 = triage.active_draft_mut();
+        let d1 = triage.active_draft_mut().unwrap();
         d1.raw_text = "@\"Leo C.\" \"The clouds are racing!\" #Language".to_owned();
         d1.is_quote = true;
         d1.starred = true;
@@ -892,4 +892,222 @@ fn report_studio_collation_view_model_partitions_progressions_standalone_and_dup
     let collated2 = state.report_studio.collated_evidence();
     assert!(collated2.duplicate_clusters.is_empty());
     assert_eq!(collated2.standalone.len(), 2);
+}
+
+#[test]
+fn local_date_time_label_uses_local_calendar_date_across_utc_midnight() {
+    use fieldnotes_app::state::format_local_date_time_label;
+
+    let utc_minus_5 = time::UtcOffset::from_hms(-5, 0, 0).unwrap();
+    let utc_plus_8 = time::UtcOffset::from_hms(8, 0, 0).unwrap();
+
+    // 2026-04-16T02:30:00Z is still April 15 at 9:30 PM in UTC-5.
+    assert_eq!(
+        format_local_date_time_label("2026-04-16T02:30:00Z", utc_minus_5),
+        "2026-04-15 · 9:30 PM"
+    );
+    // 2026-04-15T22:30:00Z is already April 16 at 6:30 AM in UTC+8.
+    assert_eq!(
+        format_local_date_time_label("2026-04-15T22:30:00Z", utc_plus_8),
+        "2026-04-16 · 6:30 AM"
+    );
+}
+
+#[test]
+fn mark_used_while_dirty_does_not_trigger_false_conflict_and_optimistic_save_detects_external_edit()
+{
+    use fieldnotes_app::db_actor::{
+        DraftSaveOutcome, load_report_studio_student, load_workspace_snapshot,
+        save_teacher_report_draft_checked,
+    };
+    use fieldnotes_core::{CreateObservation, SaveReportDraft};
+
+    let mut store = Store::open_in_memory().unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let lucas = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Lucas Chen".to_owned(),
+            short_name: "Lucas".to_owned(),
+            nickname: None,
+            pronouns: "he/him".to_owned(),
+            avatar_color: "sky".to_owned(),
+        })
+        .unwrap();
+    let april = YearMonth::new(2026, 4).unwrap();
+    let obs = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Lucas built a tall wooden bridge.".to_owned(),
+            student_ids: vec![lucas.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-10T10:00:00Z".to_owned()),
+            tags: vec![],
+        })
+        .unwrap();
+    store
+        .save_report_draft(&SaveReportDraft {
+            student_id: lucas.id,
+            month: april,
+            draft_text: "Initial draft.".to_owned(),
+            used_observation_ids: vec![],
+            force: false,
+        })
+        .unwrap();
+
+    let mut state = AppState::new(april);
+    let snap = load_workspace_snapshot(&store, Some(n2.id), april).unwrap();
+    state.apply_snapshot(snap);
+    state.select_report_student(lucas.id);
+    let data = load_report_studio_student(&store, n2.id, lucas.id, april).unwrap();
+    state.apply_report_studio_student_data(data);
+
+    // Teacher types local unsaved edits.
+    state
+        .report_studio
+        .on_draft_text_changed("Initial draft. Plus teacher edits.".to_owned());
+    assert!(state.report_studio.is_dirty());
+
+    // Clicking Mark Used bumps reports.updated_at without changing draft_text.
+    let updated_report = store
+        .toggle_observation_used(lucas.id, april, obs.id, true)
+        .unwrap();
+    state
+        .report_studio
+        .acknowledge_disk_metadata(&updated_report);
+    let snap_after_used = load_workspace_snapshot(&store, Some(n2.id), april).unwrap();
+    let data_after_used = load_report_studio_student(&store, n2.id, lucas.id, april).unwrap();
+    state.apply_snapshot(snap_after_used);
+    state.apply_report_studio_student_data(data_after_used);
+
+    // Must NOT surface a false external-edit conflict banner!
+    assert!(state.report_studio.external_conflict.is_none());
+    assert_eq!(
+        state.report_studio.draft_text,
+        "Initial draft. Plus teacher edits."
+    );
+
+    // Now simulate an external MCP commit racing ahead of auto-save.
+    store
+        .save_report_draft(&SaveReportDraft {
+            student_id: lucas.id,
+            month: april,
+            draft_text: "External MCP draft v2.".to_owned(),
+            used_observation_ids: vec![obs.id],
+            force: true,
+        })
+        .unwrap();
+
+    // Optimistic draft save detects the divergence and returns Conflict instead of clobbering.
+    let outcome = save_teacher_report_draft_checked(
+        &mut store,
+        lucas.id,
+        april,
+        &state.report_studio.draft_text,
+        &state.report_studio.last_saved_text,
+    )
+    .unwrap();
+    match outcome {
+        DraftSaveOutcome::Conflict(disk_report) => {
+            assert_eq!(disk_report.draft_text, "External MCP draft v2.");
+            state.report_studio.record_external_conflict(&disk_report);
+        }
+        DraftSaveOutcome::Saved(_) => panic!("expected Conflict, got Saved"),
+    }
+    assert!(state.report_studio.external_conflict.is_some());
+    // Disk still holds the external MCP draft (not clobbered).
+    assert_eq!(
+        store
+            .get_report(lucas.id, april)
+            .unwrap()
+            .unwrap()
+            .draft_text,
+        "External MCP draft v2."
+    );
+}
+
+#[test]
+fn stale_report_studio_student_reply_from_prior_month_is_ignored_after_month_switch() {
+    use fieldnotes_app::db_actor::{load_report_studio_student, load_workspace_snapshot};
+    use fieldnotes_core::CreateObservation;
+
+    let mut store = Store::open_in_memory().unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let lucas = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Lucas Chen".to_owned(),
+            short_name: "Lucas".to_owned(),
+            nickname: None,
+            pronouns: "he/him".to_owned(),
+            avatar_color: "sky".to_owned(),
+        })
+        .unwrap();
+    let march = YearMonth::new(2026, 3).unwrap();
+    let april = YearMonth::new(2026, 4).unwrap();
+
+    store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "March observation.".to_owned(),
+            student_ids: vec![lucas.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-03-10T10:00:00Z".to_owned()),
+            tags: vec![],
+        })
+        .unwrap();
+
+    let mut state = AppState::new(march);
+    let march_snap = load_workspace_snapshot(&store, Some(n2.id), march).unwrap();
+    state.apply_snapshot(march_snap);
+    state.select_report_student(lucas.id);
+
+    // Fetch March data while still on March, then switch to April before it arrives.
+    let stale_march_data = load_report_studio_student(&store, n2.id, lucas.id, march).unwrap();
+    state.next_month();
+    assert_eq!(state.active_month, april);
+
+    // Late-arriving March reply must be discarded.
+    assert!(!state.apply_report_studio_student_data(stale_march_data));
+    assert!(state.report_studio.student_evidence.is_empty());
+}
+
+#[test]
+fn quick_capture_autocomplete_index_cycles_and_inbox_source_label_avoids_dump() {
+    use fieldnotes_app::state::{QuickCaptureState, inbox_source_label};
+    use fieldnotes_core::InboxItemSource;
+
+    let mut qc = QuickCaptureState::default();
+    assert_eq!(qc.autocomplete_index, 0);
+    qc.move_autocomplete_next(3);
+    assert_eq!(qc.autocomplete_index, 1);
+    qc.move_autocomplete_next(3);
+    assert_eq!(qc.autocomplete_index, 2);
+    qc.move_autocomplete_next(3);
+    assert_eq!(qc.autocomplete_index, 0);
+    qc.move_autocomplete_prev(3);
+    assert_eq!(qc.autocomplete_index, 2);
+    qc.reset_autocomplete_index();
+    assert_eq!(qc.autocomplete_index, 0);
+
+    assert_eq!(
+        inbox_source_label(InboxItemSource::ManualPaste),
+        "Manual Paste"
+    );
 }

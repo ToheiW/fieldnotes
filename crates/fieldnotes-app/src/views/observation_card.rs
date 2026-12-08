@@ -8,6 +8,7 @@ use gpui_kit::*;
 use crate::state::format_local_time_label;
 use crate::theme::{FontSize, Palette, Radius, Spacing, semantic_pill_colors};
 use crate::views::app_shell::AppShell;
+use crate::views::components::toggle_pill;
 
 pub fn render_observation_card(
     shell: &AppShell,
@@ -232,9 +233,17 @@ fn render_inline_edit_card(
     let Some(edit_state) = shell.state.editing_observation.as_ref() else {
         return div().into_any_element();
     };
-    let active_students: Vec<_> = shell.state.active_students().into_iter().cloned().collect();
-    let domain_tags = shell.state.domain_tags.clone();
     let selected_students = edit_state.student_ids.clone();
+    // Preserve inactive students already linked to this historical observation so editing
+    // does not hide or accidentally drop them.
+    let editable_students: Vec<_> = shell
+        .state
+        .students
+        .iter()
+        .filter(|s| s.active || selected_students.contains(&s.id))
+        .cloned()
+        .collect();
+    let domain_tags = shell.state.domain_tags.clone();
     let selected_tags = edit_state.tags.clone();
     let is_quote = edit_state.is_quote;
     let is_milestone = edit_state.is_milestone;
@@ -262,10 +271,15 @@ fn render_inline_edit_card(
             h_flex()
                 .flex_wrap()
                 .gap(Spacing::XS)
-                .children(active_students.iter().map(|student| {
+                .children(editable_students.iter().map(|student| {
                     let id = student.id;
                     let active = selected_students.contains(&id);
                     let (bg, fg) = semantic_pill_colors(&student.avatar_color);
+                    let label = if student.active {
+                        student.short_name.clone()
+                    } else {
+                        format!("{} (inactive)", student.short_name)
+                    };
                     let mut el = div()
                         .id(SharedString::from(format!("edit-stu-{}-{id}", obs.id)))
                         .px(Spacing::SM)
@@ -288,7 +302,7 @@ fn render_inline_edit_card(
                             .text_color(Palette::text_secondary())
                             .border_color(Palette::border());
                     }
-                    el.child(student.short_name.clone())
+                    el.child(label)
                 })),
         )
         .child(
@@ -337,7 +351,7 @@ fn render_inline_edit_card(
                 .child(
                     h_flex()
                         .gap(Spacing::XS)
-                        .child(edit_flag_pill(
+                        .child(toggle_pill(
                             "edit-flag-quote",
                             "Quote",
                             is_quote,
@@ -348,7 +362,7 @@ fn render_inline_edit_card(
                                 cx.notify();
                             }),
                         ))
-                        .child(edit_flag_pill(
+                        .child(toggle_pill(
                             "edit-flag-milestone",
                             "Milestone",
                             is_milestone,
@@ -359,7 +373,7 @@ fn render_inline_edit_card(
                                 cx.notify();
                             }),
                         ))
-                        .child(edit_flag_pill(
+                        .child(toggle_pill(
                             "edit-flag-starred",
                             "Starred",
                             starred,
@@ -396,34 +410,4 @@ fn render_inline_edit_card(
                 ),
         )
         .into_any_element()
-}
-
-fn edit_flag_pill(
-    id: &'static str,
-    label: &'static str,
-    active: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let mut el = div()
-        .id(id)
-        .px(Spacing::SM)
-        .py(px(3.0))
-        .rounded(Radius::PILL)
-        .cursor_pointer()
-        .text_size(FontSize::XS)
-        .border_1()
-        .on_click(on_click);
-
-    if active {
-        el = el
-            .bg(Palette::accent_soft())
-            .text_color(Palette::accent())
-            .border_color(Palette::accent());
-    } else {
-        el = el
-            .bg(Palette::surface())
-            .text_color(Palette::text_secondary())
-            .border_color(Palette::border());
-    }
-    el.child(label)
 }

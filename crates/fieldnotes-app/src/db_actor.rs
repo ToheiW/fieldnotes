@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::thread;
 
-use fieldnotes_core::{ClassId, CoreError, ObservationFilter, Store, StudentId, YearMonth};
+use fieldnotes_core::{
+    ClassId, CoreError, CoverageRadarEntry, ObservationFilter, Report, Store, StudentId, YearMonth,
+};
 
 use crate::state::{ReportStudioStudentData, WorkspaceSnapshot};
 
@@ -206,14 +208,19 @@ pub fn load_workspace_snapshot(
         })?,
         None => Vec::new(),
     };
-    let coverage_radar = match active_class_id {
-        Some(class_id) => store.list_coverage_radar(class_id, month)?,
-        None => Vec::new(),
-    };
     let report_roster = match active_class_id {
         Some(class_id) => store.list_students_with_coverage(class_id, month)?,
         None => Vec::new(),
     };
+    let coverage_radar = report_roster
+        .iter()
+        .map(|entry| CoverageRadarEntry {
+            student: entry.student.clone(),
+            observation_count: entry.observation_count,
+            target: entry.target,
+            status: entry.coverage_status,
+        })
+        .collect();
     let reports = match active_class_id {
         Some(class_id) => store.list_reports_for_class(class_id, month)?,
         None => Vec::new(),
@@ -267,4 +274,31 @@ pub fn load_report_studio_student(
         evidence,
         collation_groups,
     })
+}
+
+/// Outcome of an optimistic teacher draft save.
+#[derive(Debug, Clone)]
+pub enum DraftSaveOutcome {
+    Saved(Report),
+    Conflict(Report),
+}
+
+/// Persists a teacher draft only if the on-disk draft text has not diverged from
+/// `expected_disk_text` (preventing auto-save from silently clobbering an external
+/// MCP commit that raced ahead of the filesystem watcher).
+pub fn save_teacher_report_draft_checked(
+    store: &mut Store,
+    student_id: StudentId,
+    month: YearMonth,
+    draft_text: &str,
+    expected_disk_text: &str,
+) -> Result<DraftSaveOutcome, CoreError> {
+    if let Some(existing) = store.get_report(student_id, month)?
+        && existing.draft_text != expected_disk_text
+        && existing.draft_text != draft_text
+    {
+        return Ok(DraftSaveOutcome::Conflict(existing));
+    }
+    let saved = store.save_teacher_report_draft(student_id, month, draft_text)?;
+    Ok(DraftSaveOutcome::Saved(saved))
 }

@@ -120,7 +120,7 @@ pub fn active_capture_trigger(text: &str) -> Option<CaptureTrigger> {
     if text.is_empty() || text.ends_with(char::is_whitespace) {
         return None;
     }
-    let token_start = text.rfind(char::is_whitespace).map_or(0, |ws| ws + 1);
+    let token_start = trailing_token_start(text);
     let token = &text[token_start..];
 
     if let Some(rest) = token.strip_prefix('@') {
@@ -137,7 +137,7 @@ pub fn active_capture_trigger(text: &str) -> Option<CaptureTrigger> {
 /// Replaces the trailing `@query` token with a properly formatted `@mention` plus trailing space.
 #[must_use]
 pub fn apply_student_completion(text: &str, student: &Student) -> String {
-    let token_start = text.rfind(char::is_whitespace).map_or(0, |ws| ws + 1);
+    let token_start = trailing_token_start(text);
     let prefix = &text[..token_start];
     let formatted = if student.short_name.contains(char::is_whitespace) {
         format!("@\"{}\" ", student.short_name)
@@ -150,7 +150,7 @@ pub fn apply_student_completion(text: &str, student: &Student) -> String {
 /// Replaces the trailing `#query` token with a properly formatted `#tag` plus trailing space.
 #[must_use]
 pub fn apply_tag_completion(text: &str, tag_name: &str) -> String {
-    let token_start = text.rfind(char::is_whitespace).map_or(0, |ws| ws + 1);
+    let token_start = trailing_token_start(text);
     let prefix = &text[..token_start];
     let formatted = if tag_name.contains(char::is_whitespace) {
         format!("#{:?} ", tag_name)
@@ -158,6 +158,12 @@ pub fn apply_tag_completion(text: &str, tag_name: &str) -> String {
         format!("#{tag_name} ")
     };
     format!("{prefix}{formatted}")
+}
+
+fn trailing_token_start(text: &str) -> usize {
+    text.char_indices()
+        .rfind(|(_, ch)| ch.is_whitespace())
+        .map_or(0, |(idx, ch)| idx + ch.len_utf8())
 }
 
 fn push_unique_student(ids: &mut Vec<StudentId>, seen: &mut HashSet<StudentId>, id: StudentId) {

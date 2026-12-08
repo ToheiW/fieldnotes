@@ -50,6 +50,7 @@ pub struct QuickCaptureState {
     pub is_milestone: bool,
     pub starred: bool,
     pub date_choice: QuickCaptureDateChoice,
+    pub autocomplete_index: usize,
     pub error: Option<String>,
 }
 
@@ -62,12 +63,30 @@ impl QuickCaptureState {
         self.is_milestone = false;
         self.starred = false;
         self.date_choice = QuickCaptureDateChoice::Today;
+        self.autocomplete_index = 0;
         self.error = None;
     }
 
     pub fn close(&mut self) {
         self.open = false;
+        self.autocomplete_index = 0;
         self.error = None;
+    }
+
+    pub fn reset_autocomplete_index(&mut self) {
+        self.autocomplete_index = 0;
+    }
+
+    pub fn move_autocomplete_next(&mut self, len: usize) {
+        if len > 0 {
+            self.autocomplete_index = (self.autocomplete_index + 1) % len;
+        }
+    }
+
+    pub fn move_autocomplete_prev(&mut self, len: usize) {
+        if len > 0 {
+            self.autocomplete_index = (self.autocomplete_index + len - 1) % len;
+        }
     }
 
     pub fn toggle_student(&mut self, id: StudentId) {
@@ -229,6 +248,22 @@ pub enum AutocompleteSuggestions {
     None,
     Students(Vec<Student>),
     Tags(Vec<DomainTag>),
+}
+
+impl AutocompleteSuggestions {
+    #[must_use]
+    pub fn len(&self) -> usize {
+        match self {
+            Self::None => 0,
+            Self::Students(items) => items.len(),
+            Self::Tags(items) => items.len(),
+        }
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 #[must_use]

@@ -220,7 +220,7 @@ fn student_short_name_is_case_insensitively_unique_per_class_and_supports_upsert
                 UpsertStudent {
                     full_name: "Leo Chen".to_owned(),
                     short_name: "leo c.".to_owned(),
-                    nickname: Some("Leo".to_owned()),
+                    nickname: Some(Some("Leo".to_owned())),
                     pronouns: Some("he/him".to_owned()),
                     avatar_color: None,
                     active: Some(true),
@@ -239,9 +239,41 @@ fn student_short_name_is_case_insensitively_unique_per_class_and_supports_upsert
     assert_eq!(upserted.len(), 2);
     assert_eq!(upserted[0].id, leo.id);
     assert!(upserted[0].active);
+    assert_eq!(upserted[0].nickname.as_deref(), Some("Leo"));
     assert_eq!(upserted[0].avatar_color, "coral"); // preserved when None
     assert_eq!(upserted[1].short_name, "Mia");
     assert_eq!(store.list_students(n2.id, false).unwrap().len(), 2);
+
+    // Omitting nickname (None) preserves existing nickname; Some(None) clears it.
+    let preserved = store
+        .upsert_students(
+            n2.id,
+            &[UpsertStudent {
+                full_name: "Leo Chen".to_owned(),
+                short_name: "leo c.".to_owned(),
+                nickname: None,
+                pronouns: None,
+                avatar_color: None,
+                active: None,
+            }],
+        )
+        .unwrap();
+    assert_eq!(preserved[0].nickname.as_deref(), Some("Leo"));
+
+    let cleared = store
+        .upsert_students(
+            n2.id,
+            &[UpsertStudent {
+                full_name: "Leo Chen".to_owned(),
+                short_name: "leo c.".to_owned(),
+                nickname: Some(None),
+                pronouns: None,
+                avatar_color: None,
+                active: None,
+            }],
+        )
+        .unwrap();
+    assert_eq!(cleared[0].nickname, None);
 }
 
 #[test]
@@ -2178,4 +2210,214 @@ fn duplicate_clusters_excluded_from_coverage_radar_and_list_observations_per_stu
         .unwrap();
     assert_eq!(lucas_after.observation_count, 3);
     assert_eq!(lucas_after.status, CoverageStatus::Good);
+}
+
+#[test]
+fn parser_handles_multibyte_utf8_whitespace_without_panicking() {
+    let mut store = Store::open_in_memory().unwrap();
+    let class = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026".to_owned(),
+        })
+        .unwrap();
+    let lucas = store
+        .create_student(&CreateStudent {
+            class_id: class.id,
+            full_name: "Lucas Tan".to_owned(),
+            short_name: "Lucas".to_owned(),
+            nickname: None,
+            pronouns: "he/him".to_owned(),
+            avatar_color: "teal".to_owned(),
+        })
+        .unwrap();
+
+    // NBSP (\u{00A0}, 2 bytes) and Ideographic Space (\u{3000}, 3 bytes)
+    let nbsp_student = "Shared\u{00A0}@Lu";
+    assert_eq!(
+        fieldnotes_core::active_capture_trigger(nbsp_student),
+        Some(fieldnotes_core::CaptureTrigger::Student("Lu".to_owned()))
+    );
+    assert_eq!(
+        fieldnotes_core::apply_student_completion(nbsp_student, &lucas),
+        "Shared\u{00A0}@Lucas "
+    );
+
+    let fullwidth_tag = "Shared\u{3000}#Soc";
+    assert_eq!(
+        fieldnotes_core::active_capture_trigger(fullwidth_tag),
+        Some(fieldnotes_core::CaptureTrigger::Tag("Soc".to_owned()))
+    );
+    assert_eq!(
+        fieldnotes_core::apply_tag_completion(fullwidth_tag, "Social"),
+        "Shared\u{3000}#Social "
+    );
+}
+
+#[test]
+fn list_observations_include_used_false_without_student_keeps_partially_used_shared_observation() {
+    let mut store = Store::open_in_memory().unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026".to_owned(),
+        })
+        .unwrap();
+    let lucas = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Lucas Tan".to_owned(),
+            short_name: "Lucas".to_owned(),
+            nickname: None,
+            pronouns: "he/him".to_owned(),
+            avatar_color: "teal".to_owned(),
+        })
+        .unwrap();
+    let mia = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Mia Lim".to_owned(),
+            short_name: "Mia".to_owned(),
+            nickname: None,
+            pronouns: "she/her".to_owned(),
+            avatar_color: "coral".to_owned(),
+        })
+        .unwrap();
+    let april = YearMonth::new(2026, 4).unwrap();
+
+    let shared = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Built a bridge together.".to_owned(),
+            student_ids: vec![lucas.id, mia.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-10T10:00:00Z".to_owned()),
+            tags: vec![],
+        })
+        .unwrap();
+
+    // Mark used ONLY for Lucas.
+    store
+        .toggle_observation_used(lucas.id, april, shared.id, true)
+        .unwrap();
+
+    // Class-wide list with include_used = false MUST still include `shared` because Mia has not used it yet.
+    let unused_class_wide = store
+        .list_observations(&ObservationFilter {
+            class_id: n2.id,
+            student_id: None,
+            month: Some(april),
+            include_used: false,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        unused_class_wide.iter().map(|o| o.id).collect::<Vec<_>>(),
+        vec![shared.id]
+    );
+
+    // Once Mia ALSO uses it, include_used = false excludes it class-wide.
+    store
+        .toggle_observation_used(mia.id, april, shared.id, true)
+        .unwrap();
+    let after_both_used = store
+        .list_observations(&ObservationFilter {
+            class_id: n2.id,
+            student_id: None,
+            month: Some(april),
+            include_used: false,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(after_both_used.is_empty());
+}
+
+#[test]
+fn rollover_includes_observations_captured_after_mid_month_finalized_prior_report() {
+    let dir = std::env::temp_dir().join(format!("fieldnotes-rollover-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let db_path = dir.join("test.db");
+
+    let mut store = Store::open_path(&db_path).unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026".to_owned(),
+        })
+        .unwrap();
+    let lucas = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Lucas Tan".to_owned(),
+            short_name: "Lucas".to_owned(),
+            nickname: None,
+            pronouns: "he/him".to_owned(),
+            avatar_color: "teal".to_owned(),
+        })
+        .unwrap();
+
+    let march = YearMonth::new(2026, 3).unwrap();
+    let april = YearMonth::new(2026, 4).unwrap();
+
+    let before_done = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "March 10 observation before finalization.".to_owned(),
+            student_ids: vec![lucas.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-03-10T10:00:00Z".to_owned()),
+            tags: vec![],
+        })
+        .unwrap();
+    // March 20 is OUTSIDE the 7-day tail window (March 25..31), so it ONLY rolls over
+    // via the post-finalization `r_prev.status = 'done' AND r_prev.updated_at < ?start` branch!
+    let after_done = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "March 20 observation after March 18 finalization.".to_owned(),
+            student_ids: vec![lucas.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-03-20T10:00:00Z".to_owned()),
+            tags: vec![],
+        })
+        .unwrap();
+
+    let march_report = store
+        .set_report_status(lucas.id, march, fieldnotes_core::ReportStatus::Done)
+        .unwrap();
+
+    // Backdate March report's updated_at to 2026-03-18T12:00:00Z (before April 1).
+    let raw_conn = rusqlite::Connection::open(&db_path).unwrap();
+    raw_conn
+        .execute(
+            "UPDATE reports SET updated_at = '2026-03-18T12:00:00Z' WHERE id = ?1",
+            rusqlite::params![march_report.id.get()],
+        )
+        .unwrap();
+    drop(raw_conn);
+
+    let april_obs = store
+        .list_observations(&ObservationFilter {
+            class_id: n2.id,
+            student_id: Some(lucas.id),
+            month: Some(april),
+            include_prior_unused: true,
+            include_used: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let ids: Vec<_> = april_obs.iter().map(|o| o.id).collect();
+    assert_eq!(ids, vec![after_done.id]);
+    assert!(!ids.contains(&before_done.id));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
