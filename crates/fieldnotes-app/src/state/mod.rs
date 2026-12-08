@@ -1,16 +1,21 @@
 pub mod daily_log;
 pub mod quick_capture;
+pub mod unsorted;
 
 use fieldnotes_core::{
-    AppSettings, Class, ClassId, DomainTag, DomainTagId, Observation, Student, StudentId, YearMonth,
+    AppSettings, Class, ClassId, DomainTag, DomainTagId, InboxItem, Observation, Student,
+    StudentId, YearMonth,
 };
 
 pub use daily_log::{
-    DailyLogDateGroup, ObservationEditState, format_local_time_label, group_observations_by_date,
+    DailyLogDateGroup, DailyLogSection, ObservationEditState, format_local_time_label,
+    group_observations_by_date,
 };
 pub use quick_capture::{
-    AutocompleteSuggestions, QuickCaptureDateChoice, QuickCaptureState, autocomplete_candidates,
+    AutocompleteSuggestions, QuickCaptureDateChoice, QuickCaptureState, QuickCaptureSubmission,
+    autocomplete_candidates,
 };
+pub use unsorted::{InboxTriageState, TriageDraftObservation, inbox_source_label};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppMode {
@@ -34,11 +39,13 @@ pub struct WorkspaceSnapshot {
     pub domain_tags: Vec<DomainTag>,
     pub settings: AppSettings,
     pub observations: Vec<Observation>,
+    pub inbox_items: Vec<InboxItem>,
 }
 
 #[derive(Debug, Clone)]
 pub struct AppState {
     pub mode: AppMode,
+    pub daily_log_section: DailyLogSection,
     pub active_month: YearMonth,
     pub classes: Vec<Class>,
     pub active_class_id: Option<ClassId>,
@@ -46,12 +53,14 @@ pub struct AppState {
     pub domain_tags: Vec<DomainTag>,
     pub settings: AppSettings,
     pub observations: Vec<Observation>,
+    pub inbox_items: Vec<InboxItem>,
     pub settings_open: bool,
     pub settings_tab: SettingsTab,
     pub editing_student_id: Option<StudentId>,
     pub editing_tag_id: Option<DomainTagId>,
     pub quick_capture: QuickCaptureState,
     pub editing_observation: Option<ObservationEditState>,
+    pub triaging_inbox: Option<InboxTriageState>,
     pub status_error: Option<String>,
 }
 
@@ -60,6 +69,7 @@ impl AppState {
     pub fn new(initial_month: YearMonth) -> Self {
         Self {
             mode: AppMode::DailyLog,
+            daily_log_section: DailyLogSection::AllObservations,
             active_month: initial_month,
             classes: Vec::new(),
             active_class_id: None,
@@ -69,12 +79,14 @@ impl AppState {
                 coverage_radar_target: 3,
             },
             observations: Vec::new(),
+            inbox_items: Vec::new(),
             settings_open: false,
             settings_tab: SettingsTab::Classes,
             editing_student_id: None,
             editing_tag_id: None,
             quick_capture: QuickCaptureState::default(),
             editing_observation: None,
+            triaging_inbox: None,
             status_error: None,
         }
     }
@@ -86,6 +98,15 @@ impl AppState {
         self.domain_tags = snapshot.domain_tags;
         self.settings = snapshot.settings;
         self.observations = snapshot.observations;
+        self.inbox_items = snapshot.inbox_items;
+        if let Some(triaging) = &self.triaging_inbox
+            && !self
+                .inbox_items
+                .iter()
+                .any(|item| item.id == triaging.inbox_item_id)
+        {
+            self.triaging_inbox = None;
+        }
         self.status_error = None;
     }
 
@@ -93,10 +114,18 @@ impl AppState {
         self.mode = mode;
     }
 
+    pub fn set_daily_log_section(&mut self, section: DailyLogSection) {
+        self.daily_log_section = section;
+        if section != DailyLogSection::Unsorted {
+            self.triaging_inbox = None;
+        }
+    }
+
     pub fn select_class(&mut self, class_id: ClassId) {
         self.active_class_id = Some(class_id);
         self.editing_student_id = None;
         self.editing_observation = None;
+        self.triaging_inbox = None;
     }
 
     pub fn prev_month(&mut self) {
@@ -144,6 +173,19 @@ impl AppState {
 
     pub fn cancel_edit_observation(&mut self) {
         self.editing_observation = None;
+    }
+
+    pub fn begin_triage_inbox_item(&mut self, item: &InboxItem, today_iso: &str) {
+        self.triaging_inbox = Some(InboxTriageState::new(item, today_iso));
+    }
+
+    pub fn cancel_triage_inbox_item(&mut self) {
+        self.triaging_inbox = None;
+    }
+
+    #[must_use]
+    pub fn unresolved_inbox_count(&self) -> usize {
+        self.inbox_items.len()
     }
 
     pub fn set_error(&mut self, message: impl Into<String>) {

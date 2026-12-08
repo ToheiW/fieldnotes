@@ -624,3 +624,203 @@ fn quick_capture_parser_resolves_mentions_tags_and_clean_prose() {
         "Built tower #Self-Help "
     );
 }
+
+#[test]
+fn inbox_item_capture_listing_resolution_and_atomic_multi_observation_triage() {
+    use fieldnotes_core::{CreateInboxItem, CreateObservation, InboxItemSource, ObservationFilter};
+
+    let mut store = Store::open_in_memory().unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let mia = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Mia Lin".to_owned(),
+            short_name: "Mia".to_owned(),
+            nickname: None,
+            pronouns: "she/her".to_owned(),
+            avatar_color: "lavender".to_owned(),
+        })
+        .unwrap();
+    let leo = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Leo Chen".to_owned(),
+            short_name: "Leo C.".to_owned(),
+            nickname: None,
+            pronouns: "he/him".to_owned(),
+            avatar_color: "sky".to_owned(),
+        })
+        .unwrap();
+
+    // Empty raw_text is rejected.
+    assert!(matches!(
+        store.create_inbox_item(&CreateInboxItem {
+            class_id: n2.id,
+            raw_text: "   ".to_owned(),
+            source: InboxItemSource::QuickCapture,
+            captured_at: None,
+        }),
+        Err(CoreError::Validation(_))
+    ));
+
+    let quick = store
+        .create_inbox_item(&CreateInboxItem {
+            class_id: n2.id,
+            raw_text: "Found a caterpillar on the slide!".to_owned(),
+            source: InboxItemSource::QuickCapture,
+            captured_at: Some("2026-04-10T09:00:00Z".to_owned()),
+        })
+        .unwrap();
+    assert_eq!(quick.source, InboxItemSource::QuickCapture);
+    assert_eq!(quick.resolved_at, None);
+
+    let dump = store
+        .create_inbox_item(&CreateInboxItem {
+            class_id: n2.id,
+            raw_text: "Mia zipped her jacket alone. Leo said 'Look, the worm is dancing!'"
+                .to_owned(),
+            source: InboxItemSource::ManualPaste,
+            captured_at: Some("2026-04-10T10:30:00Z".to_owned()),
+        })
+        .unwrap();
+    assert_eq!(dump.source, InboxItemSource::ManualPaste);
+
+    let mcp_item = store
+        .create_inbox_item(&CreateInboxItem {
+            class_id: n2.id,
+            raw_text: "Voice transcript from garden walk".to_owned(),
+            source: InboxItemSource::Mcp,
+            captured_at: Some("2026-04-10T11:00:00Z".to_owned()),
+        })
+        .unwrap();
+    assert_eq!(mcp_item.source, InboxItemSource::Mcp);
+
+    // Inbox Items never pollute the Daily Log observations feed.
+    let obs_before = store
+        .list_observations(&ObservationFilter {
+            class_id: n2.id,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(obs_before.is_empty());
+
+    // Active listing returns newest first and count matches.
+    let active = store.list_inbox_items(n2.id, false).unwrap();
+    assert_eq!(active.len(), 3);
+    assert_eq!(active[0].id, mcp_item.id);
+    assert_eq!(active[1].id, dump.id);
+    assert_eq!(active[2].id, quick.id);
+    assert_eq!(store.count_unresolved_inbox_items(n2.id).unwrap(), 3);
+
+    // Dismissing/resolving quick item hides it from unresolved list but keeps it when include_resolved=true.
+    let resolved_quick = store.resolve_inbox_item(quick.id).unwrap();
+    assert!(resolved_quick.resolved_at.is_some());
+    assert_eq!(store.count_unresolved_inbox_items(n2.id).unwrap(), 2);
+    assert_eq!(store.list_inbox_items(n2.id, false).unwrap().len(), 2);
+    assert_eq!(store.list_inbox_items(n2.id, true).unwrap().len(), 3);
+
+    // Atomic rollback: if the second split observation is invalid (0 students),
+    // zero observations are created and the inbox item stays unresolved.
+    let bad_triage = store.triage_inbox_item(
+        dump.id,
+        &[
+            CreateObservation {
+                class_id: n2.id,
+                raw_text: "Zipped her jacket alone.".to_owned(),
+                student_ids: vec![mia.id],
+                is_quote: false,
+                is_milestone: true,
+                starred: false,
+                context_text: Some("Cubbies".to_owned()),
+                observed_at: Some("2026-04-10T10:30:00Z".to_owned()),
+                tags: vec!["Self-Help".to_owned()],
+            },
+            CreateObservation {
+                class_id: n2.id,
+                raw_text: "Missing student!".to_owned(),
+                student_ids: vec![],
+                is_quote: false,
+                is_milestone: false,
+                starred: false,
+                context_text: None,
+                observed_at: None,
+                tags: vec![],
+            },
+        ],
+    );
+    assert!(matches!(bad_triage, Err(CoreError::Validation(_))));
+    assert!(
+        store
+            .list_observations(&ObservationFilter {
+                class_id: n2.id,
+                ..Default::default()
+            })
+            .unwrap()
+            .is_empty()
+    );
+    assert!(store.get_inbox_item(dump.id).unwrap().resolved_at.is_none());
+
+    // Valid multi-observation triage creates both observations and resolves the inbox item atomically.
+    let (triaged_item, created_obs) = store
+        .triage_inbox_item(
+            dump.id,
+            &[
+                CreateObservation {
+                    class_id: n2.id,
+                    raw_text: "Zipped her jacket alone.".to_owned(),
+                    student_ids: vec![mia.id],
+                    is_quote: false,
+                    is_milestone: true,
+                    starred: false,
+                    context_text: Some("Cubbies".to_owned()),
+                    observed_at: Some("2026-04-10T10:30:00Z".to_owned()),
+                    tags: vec!["Self-Help".to_owned()],
+                },
+                CreateObservation {
+                    class_id: n2.id,
+                    raw_text: "\"Look, the worm is dancing!\"".to_owned(),
+                    student_ids: vec![leo.id],
+                    is_quote: true,
+                    is_milestone: false,
+                    starred: true,
+                    context_text: Some("Garden".to_owned()),
+                    observed_at: Some("2026-04-10T10:35:00Z".to_owned()),
+                    tags: vec!["Inquiry".to_owned(), "Nature Walk".to_owned()],
+                },
+            ],
+        )
+        .unwrap();
+    assert!(triaged_item.resolved_at.is_some());
+    assert_eq!(created_obs.len(), 2);
+    assert_eq!(created_obs[0].students[0].id, mia.id);
+    assert!(created_obs[0].is_milestone);
+    assert_eq!(created_obs[1].students[0].id, leo.id);
+    assert!(created_obs[1].is_quote);
+    assert!(created_obs[1].starred);
+    assert_eq!(created_obs[1].domain_tags.len(), 2);
+    assert_eq!(store.count_unresolved_inbox_items(n2.id).unwrap(), 1);
+
+    // Triaging an already-resolved inbox item is rejected.
+    assert!(matches!(
+        store.triage_inbox_item(
+            dump.id,
+            &[CreateObservation {
+                class_id: n2.id,
+                raw_text: "Duplicate triage".to_owned(),
+                student_ids: vec![mia.id],
+                is_quote: false,
+                is_milestone: false,
+                starred: false,
+                context_text: None,
+                observed_at: None,
+                tags: vec![],
+            }]
+        ),
+        Err(CoreError::Validation(_))
+    ));
+}

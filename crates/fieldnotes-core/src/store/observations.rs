@@ -19,42 +19,10 @@ impl Store {
         input: &CreateObservation,
     ) -> Result<Observation, CoreError> {
         self.get_class(input.class_id)?;
-        let raw_text = normalize_raw_text(&input.raw_text)?;
-        let student_ids = deduplicate_students(&input.student_ids)?;
-        let context_text = normalize_optional_context(input.context_text.as_deref());
-        let now = now_utc_rfc3339()?;
-        let observed_at = match input.observed_at.as_deref() {
-            Some(ts) if !ts.trim().is_empty() => normalize_utc_rfc3339(ts)?,
-            _ => now.clone(),
-        };
-
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        validate_students_in_class(&tx, input.class_id, &student_ids)?;
-
-        tx.execute(
-            "INSERT INTO observations (
-                class_id, raw_text, is_quote, is_milestone, starred,
-                context_text, observed_at, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                input.class_id.get(),
-                raw_text,
-                i64::from(input.is_quote),
-                i64::from(input.is_milestone),
-                i64::from(input.starred),
-                context_text,
-                observed_at,
-                now,
-                now
-            ],
-        )?;
-        let obs_id = ObservationId::new(tx.last_insert_rowid());
-
-        link_students(&tx, obs_id, &student_ids)?;
-        link_tags_auto_create(&tx, obs_id, &input.tags)?;
-
+        let obs_id = insert_observation_in_tx(&tx, input)?;
         tx.commit()?;
         self.get_observation(obs_id)
     }
@@ -288,6 +256,46 @@ impl Store {
 
         Ok(obs)
     }
+}
+
+pub(super) fn insert_observation_in_tx(
+    tx: &Transaction<'_>,
+    input: &CreateObservation,
+) -> Result<ObservationId, CoreError> {
+    let raw_text = normalize_raw_text(&input.raw_text)?;
+    let student_ids = deduplicate_students(&input.student_ids)?;
+    let context_text = normalize_optional_context(input.context_text.as_deref());
+    let now = now_utc_rfc3339()?;
+    let observed_at = match input.observed_at.as_deref() {
+        Some(ts) if !ts.trim().is_empty() => normalize_utc_rfc3339(ts)?,
+        _ => now.clone(),
+    };
+
+    validate_students_in_class(tx, input.class_id, &student_ids)?;
+
+    tx.execute(
+        "INSERT INTO observations (
+            class_id, raw_text, is_quote, is_milestone, starred,
+            context_text, observed_at, created_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            input.class_id.get(),
+            raw_text,
+            i64::from(input.is_quote),
+            i64::from(input.is_milestone),
+            i64::from(input.starred),
+            context_text,
+            observed_at,
+            now,
+            now
+        ],
+    )?;
+    let obs_id = ObservationId::new(tx.last_insert_rowid());
+
+    link_students(tx, obs_id, &student_ids)?;
+    link_tags_auto_create(tx, obs_id, &input.tags)?;
+
+    Ok(obs_id)
 }
 
 fn map_observation_base(row: &rusqlite::Row<'_>) -> rusqlite::Result<Observation> {

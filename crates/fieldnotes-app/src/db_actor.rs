@@ -108,6 +108,10 @@ pub fn load_workspace_snapshot(
         })?,
         None => Vec::new(),
     };
+    let inbox_items = match active_class_id {
+        Some(class_id) => store.list_inbox_items(class_id, false)?,
+        None => Vec::new(),
+    };
     let domain_tags = store.list_domain_tags()?;
     let settings = store.get_settings()?;
 
@@ -118,5 +122,6 @@ pub fn load_workspace_snapshot(
         domain_tags,
         settings,
         observations,
+        inbox_items,
     })
 }
