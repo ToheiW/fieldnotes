@@ -624,3 +624,358 @@ fn quick_capture_parser_resolves_mentions_tags_and_clean_prose() {
         "Built tower #Self-Help "
     );
 }
+
+#[test]
+fn coverage_radar_counts_classifies_sorts_lowest_first_and_excludes_inactive_students() {
+    use fieldnotes_core::{CoverageStatus, CreateObservation};
+
+    let mut store = Store::open_in_memory().unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+
+    let zoe = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Zoe Park".to_owned(),
+            short_name: "Zoe".to_owned(),
+            nickname: None,
+            pronouns: "she/her".to_owned(),
+            avatar_color: "coral".to_owned(),
+        })
+        .unwrap();
+    let amy = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Amy Wu".to_owned(),
+            short_name: "Amy".to_owned(),
+            nickname: None,
+            pronouns: "she/her".to_owned(),
+            avatar_color: "sage".to_owned(),
+        })
+        .unwrap();
+    let leo = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Leo Chen".to_owned(),
+            short_name: "Leo".to_owned(),
+            nickname: None,
+            pronouns: "he/him".to_owned(),
+            avatar_color: "sky".to_owned(),
+        })
+        .unwrap();
+    let mia = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Mia Lin".to_owned(),
+            short_name: "Mia".to_owned(),
+            nickname: None,
+            pronouns: "she/her".to_owned(),
+            avatar_color: "lavender".to_owned(),
+        })
+        .unwrap();
+    let departed = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Ben Tan".to_owned(),
+            short_name: "Ben".to_owned(),
+            nickname: None,
+            pronouns: "he/him".to_owned(),
+            avatar_color: "amber".to_owned(),
+        })
+        .unwrap();
+
+    // April observations:
+    // - Amy: 0
+    // - Zoe: 0 (ties with Amy -> Amy before Zoe alphabetically)
+    // - Leo: 2 (one shared with Mia, one solo) -> Low against target 3
+    // - Mia: 3 (shared with Leo + 2 solo) -> Good against target 3
+    // - Ben: 1, then deactivated -> excluded from Coverage Radar
+    store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Built a bridge together.".to_owned(),
+            student_ids: vec![leo.id, mia.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-05T09:00:00Z".to_owned()),
+            tags: vec!["Social".to_owned()],
+        })
+        .unwrap();
+    store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Counted blocks to 15.".to_owned(),
+            student_ids: vec![leo.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-10T09:00:00Z".to_owned()),
+            tags: vec!["Numeracy".to_owned()],
+        })
+        .unwrap();
+    for day in [11, 12] {
+        store
+            .create_observation(&CreateObservation {
+                class_id: n2.id,
+                raw_text: format!("Mia observation {day}"),
+                student_ids: vec![mia.id],
+                is_quote: false,
+                is_milestone: false,
+                starred: false,
+                context_text: None,
+                observed_at: Some(format!("2026-04-{day:02}T09:00:00Z")),
+                tags: vec![],
+            })
+            .unwrap();
+    }
+    store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Ben packed his bag.".to_owned(),
+            student_ids: vec![departed.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-02T09:00:00Z".to_owned()),
+            tags: vec![],
+        })
+        .unwrap();
+    store.set_student_active(departed.id, false).unwrap();
+
+    // March observation for Amy should NOT count toward April.
+    store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "March note for Amy.".to_owned(),
+            student_ids: vec![amy.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-03-28T09:00:00Z".to_owned()),
+            tags: vec![],
+        })
+        .unwrap();
+
+    let april = YearMonth::new(2026, 4).unwrap();
+    let radar = store.list_coverage_radar(n2.id, april).unwrap();
+    let summary: Vec<(&str, u32, u32, CoverageStatus)> = radar
+        .iter()
+        .map(|e| {
+            (
+                e.student.short_name.as_str(),
+                e.observation_count,
+                e.target,
+                e.status,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("Amy", 0, 3, CoverageStatus::Zero),
+            ("Zoe", 0, 3, CoverageStatus::Zero),
+            ("Leo", 2, 3, CoverageStatus::Low),
+            ("Mia", 3, 3, CoverageStatus::Good),
+        ]
+    );
+
+    // Lowering the configurable target to 2 promotes Leo (2 notes) from Low to Good.
+    store.set_coverage_radar_target(2).unwrap();
+    let radar_target_2 = store.list_coverage_radar(n2.id, april).unwrap();
+    let leo_entry = radar_target_2
+        .iter()
+        .find(|e| e.student.id == leo.id)
+        .unwrap();
+    assert_eq!(leo_entry.target, 2);
+    assert_eq!(leo_entry.status, CoverageStatus::Good);
+    assert_eq!(zoe.id, radar_target_2[1].student.id);
+}
+
+#[test]
+fn combined_sidebar_tag_filters_and_full_class_cross_month_search() {
+    use fieldnotes_core::{CreateObservation, ObservationFilter};
+
+    let mut store = Store::open_in_memory().unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let k1 = store
+        .create_class(&CreateClass {
+            name: "K1".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+
+    let leo = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Leo Chen".to_owned(),
+            short_name: "Leo C.".to_owned(),
+            nickname: Some("Lulu".to_owned()),
+            pronouns: "he/him".to_owned(),
+            avatar_color: "sky".to_owned(),
+        })
+        .unwrap();
+    let mia = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Mia Lin".to_owned(),
+            short_name: "Mia".to_owned(),
+            nickname: None,
+            pronouns: "she/her".to_owned(),
+            avatar_color: "lavender".to_owned(),
+        })
+        .unwrap();
+    let other_student = store
+        .create_student(&CreateStudent {
+            class_id: k1.id,
+            full_name: "Noah Kim".to_owned(),
+            short_name: "Noah".to_owned(),
+            nickname: None,
+            pronouns: "he/him".to_owned(),
+            avatar_color: "sage".to_owned(),
+        })
+        .unwrap();
+
+    // Observations across Feb, Mar, Apr in N2
+    let feb_obs = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Zipped her jacket 100% independently.".to_owned(),
+            student_ids: vec![mia.id],
+            is_quote: false,
+            is_milestone: true,
+            starred: true,
+            context_text: Some("Cubby Hallway".to_owned()),
+            observed_at: Some("2026-02-14T08:30:00Z".to_owned()),
+            tags: vec!["Self-Help".to_owned()],
+        })
+        .unwrap();
+    let mar_obs = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Built a suspension bridge with blocks.".to_owned(),
+            student_ids: vec![leo.id, mia.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: Some("Block Corner".to_owned()),
+            observed_at: Some("2026-03-20T10:00:00Z".to_owned()),
+            tags: vec!["Social".to_owned(), "Inquiry".to_owned()],
+        })
+        .unwrap();
+    let apr_obs = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "\"Look, a ladybug on the fern!\"".to_owned(),
+            student_ids: vec![leo.id],
+            is_quote: true,
+            is_milestone: false,
+            starred: true,
+            context_text: Some("Garden Walk".to_owned()),
+            observed_at: Some("2026-04-08T09:15:00Z".to_owned()),
+            tags: vec!["Inquiry".to_owned(), "Language".to_owned()],
+        })
+        .unwrap();
+    // Observation in another Class that shares keywords — must never appear in N2 search.
+    store
+        .create_observation(&CreateObservation {
+            class_id: k1.id,
+            raw_text: "Found a ladybug on the bridge.".to_owned(),
+            student_ids: vec![other_student.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: true,
+            context_text: Some("Garden Walk".to_owned()),
+            observed_at: Some("2026-04-09T09:15:00Z".to_owned()),
+            tags: vec!["Inquiry".to_owned()],
+        })
+        .unwrap();
+
+    let tags = store.list_domain_tags().unwrap();
+    let inquiry_id = tags.iter().find(|t| t.name == "Inquiry").unwrap().id;
+    let language_id = tags.iter().find(|t| t.name == "Language").unwrap().id;
+    let social_id = tags.iter().find(|t| t.name == "Social").unwrap().id;
+
+    // Combined filter: Starred + Inquiry tag across N2 -> only apr_obs.
+    let starred_inquiry = store
+        .list_observations(&ObservationFilter {
+            class_id: n2.id,
+            starred_only: true,
+            domain_tag_ids: vec![inquiry_id],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(starred_inquiry.len(), 1);
+    assert_eq!(starred_inquiry[0].id, apr_obs.id);
+
+    // Combined filter: multiple tags (Inquiry + Social) -> only mar_obs.
+    let multi_tag = store
+        .list_observations(&ObservationFilter {
+            class_id: n2.id,
+            domain_tag_ids: vec![inquiry_id, social_id],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(multi_tag.len(), 1);
+    assert_eq!(multi_tag[0].id, mar_obs.id);
+
+    // Combined filter: Student + Starred + Tag -> apr_obs; wrong tag -> empty.
+    let leo_starred_lang = store
+        .list_observations(&ObservationFilter {
+            class_id: n2.id,
+            student_id: Some(leo.id),
+            starred_only: true,
+            domain_tag_ids: vec![language_id],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(leo_starred_lang.len(), 1);
+    assert_eq!(leo_starred_lang[0].id, apr_obs.id);
+
+    // Full-Class cross-month search:
+    // 1. Matches raw_text across months, excludes other Class.
+    let by_text = store.search_observations(n2.id, "ladybug").unwrap();
+    assert_eq!(by_text.len(), 1);
+    assert_eq!(by_text[0].id, apr_obs.id);
+
+    // 2. Matches context_text.
+    let by_context = store.search_observations(n2.id, "cubby").unwrap();
+    assert_eq!(by_context.len(), 1);
+    assert_eq!(by_context[0].id, feb_obs.id);
+
+    // 3. Matches Student nickname across months, ordered newest first.
+    let by_nickname = store.search_observations(n2.id, "lulu").unwrap();
+    let nick_ids: Vec<_> = by_nickname.iter().map(|o| o.id).collect();
+    assert_eq!(nick_ids, vec![apr_obs.id, mar_obs.id]);
+
+    // 4. Matches Domain Tag (including with leading '#').
+    let by_tag = store.search_observations(n2.id, "#self-help").unwrap();
+    assert_eq!(by_tag.len(), 1);
+    assert_eq!(by_tag[0].id, feb_obs.id);
+
+    // 5. Multi-term query combining Student nickname + raw_text.
+    let multi_term = store.search_observations(n2.id, "Lulu bridge").unwrap();
+    assert_eq!(multi_term.len(), 1);
+    assert_eq!(multi_term[0].id, mar_obs.id);
+
+    // 6. LIKE wildcard characters ('%') are matched literally, not as wildcards.
+    let by_percent = store.search_observations(n2.id, "100%").unwrap();
+    assert_eq!(by_percent.len(), 1);
+    assert_eq!(by_percent[0].id, feb_obs.id);
+
+    let no_wildcard_leak = store.search_observations(n2.id, "%%%").unwrap();
+    assert!(no_wildcard_leak.is_empty());
+}

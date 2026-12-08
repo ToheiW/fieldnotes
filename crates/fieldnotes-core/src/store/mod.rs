@@ -1,4 +1,5 @@
 mod classes;
+mod coverage;
 mod domain_tags;
 mod observations;
 mod settings;

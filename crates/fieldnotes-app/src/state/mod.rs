@@ -1,13 +1,16 @@
 pub mod daily_log;
+pub mod filters;
 pub mod quick_capture;
 
 use fieldnotes_core::{
-    AppSettings, Class, ClassId, DomainTag, DomainTagId, Observation, Student, StudentId, YearMonth,
+    AppSettings, Class, ClassId, CoverageRadarEntry, DomainTag, DomainTagId, Observation, Student,
+    StudentId, YearMonth,
 };
 
 pub use daily_log::{
     DailyLogDateGroup, ObservationEditState, format_local_time_label, group_observations_by_date,
 };
+pub use filters::{DailyLogFilterState, SearchState, SidebarFilter};
 pub use quick_capture::{
     AutocompleteSuggestions, QuickCaptureDateChoice, QuickCaptureState, autocomplete_candidates,
 };
@@ -34,6 +37,7 @@ pub struct WorkspaceSnapshot {
     pub domain_tags: Vec<DomainTag>,
     pub settings: AppSettings,
     pub observations: Vec<Observation>,
+    pub coverage_radar: Vec<CoverageRadarEntry>,
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +50,9 @@ pub struct AppState {
     pub domain_tags: Vec<DomainTag>,
     pub settings: AppSettings,
     pub observations: Vec<Observation>,
+    pub coverage_radar: Vec<CoverageRadarEntry>,
+    pub daily_log_filter: DailyLogFilterState,
+    pub search: SearchState,
     pub settings_open: bool,
     pub settings_tab: SettingsTab,
     pub editing_student_id: Option<StudentId>,
@@ -69,6 +76,9 @@ impl AppState {
                 coverage_radar_target: 3,
             },
             observations: Vec::new(),
+            coverage_radar: Vec::new(),
+            daily_log_filter: DailyLogFilterState::default(),
+            search: SearchState::default(),
             settings_open: false,
             settings_tab: SettingsTab::Classes,
             editing_student_id: None,
@@ -86,6 +96,15 @@ impl AppState {
         self.domain_tags = snapshot.domain_tags;
         self.settings = snapshot.settings;
         self.observations = snapshot.observations;
+        self.coverage_radar = snapshot.coverage_radar;
+        if let Some(selected_id) = self.daily_log_filter.selected_student_id
+            && !self.students.iter().any(|s| s.id == selected_id)
+        {
+            self.daily_log_filter.clear_student();
+        }
+        self.daily_log_filter
+            .selected_tag_ids
+            .retain(|id| self.domain_tags.iter().any(|t| t.id == *id));
         self.status_error = None;
     }
 
@@ -97,6 +116,8 @@ impl AppState {
         self.active_class_id = Some(class_id);
         self.editing_student_id = None;
         self.editing_observation = None;
+        self.daily_log_filter.clear_student();
+        self.search.clear();
     }
 
     pub fn prev_month(&mut self) {
@@ -178,5 +199,23 @@ impl AppState {
     #[must_use]
     pub fn inactive_students(&self) -> Vec<&Student> {
         self.students.iter().filter(|s| !s.active).collect()
+    }
+
+    #[must_use]
+    pub fn selected_student(&self) -> Option<&Student> {
+        let id = self.daily_log_filter.selected_student_id?;
+        self.students.iter().find(|s| s.id == id)
+    }
+
+    #[must_use]
+    pub fn visible_daily_log_observations(&self) -> Vec<Observation> {
+        if self.search.is_active() {
+            return self.search.results.clone();
+        }
+        self.observations
+            .iter()
+            .filter(|obs| self.daily_log_filter.matches(obs))
+            .cloned()
+            .collect()
     }
 }

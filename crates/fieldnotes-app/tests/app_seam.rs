@@ -269,3 +269,169 @@ fn quick_capture_view_model_backdating_autocomplete_and_daily_log_grouping() {
     state.cancel_edit_observation();
     assert!(state.editing_observation.is_none());
 }
+
+#[test]
+fn coverage_radar_sidebar_filters_and_search_view_model_state() {
+    use fieldnotes_app::state::SidebarFilter;
+    use fieldnotes_core::{CoverageStatus, CreateObservation};
+
+    let mut store = Store::open_in_memory().unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let k1 = store
+        .create_class(&CreateClass {
+            name: "K1".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+
+    let amy = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Amy Wu".to_owned(),
+            short_name: "Amy".to_owned(),
+            nickname: None,
+            pronouns: "she/her".to_owned(),
+            avatar_color: "sage".to_owned(),
+        })
+        .unwrap();
+    let mia = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Mia Lin".to_owned(),
+            short_name: "Mia".to_owned(),
+            nickname: None,
+            pronouns: "she/her".to_owned(),
+            avatar_color: "lavender".to_owned(),
+        })
+        .unwrap();
+
+    let obs_march = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Built a rocket in March.".to_owned(),
+            student_ids: vec![amy.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-03-15T09:00:00Z".to_owned()),
+            tags: vec!["Inquiry".to_owned()],
+        })
+        .unwrap();
+    let obs_mia_starred_social = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Shared blocks with a new friend.".to_owned(),
+            student_ids: vec![mia.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: true,
+            context_text: None,
+            observed_at: Some("2026-04-10T09:00:00Z".to_owned()),
+            tags: vec!["Social".to_owned()],
+        })
+        .unwrap();
+    let obs_mia_unstarred_inquiry = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Asked why ice melts in the sun.".to_owned(),
+            student_ids: vec![mia.id],
+            is_quote: true,
+            is_milestone: false,
+            starred: false,
+            context_text: Some("Garden".to_owned()),
+            observed_at: Some("2026-04-12T09:00:00Z".to_owned()),
+            tags: vec!["Inquiry".to_owned()],
+        })
+        .unwrap();
+
+    let april = YearMonth::new(2026, 4).unwrap();
+    let snapshot = load_workspace_snapshot(&store, Some(n2.id), april).unwrap();
+    assert_eq!(snapshot.coverage_radar.len(), 2);
+    assert_eq!(snapshot.coverage_radar[0].student.id, amy.id);
+    assert_eq!(snapshot.coverage_radar[0].observation_count, 0);
+    assert_eq!(snapshot.coverage_radar[0].status, CoverageStatus::Zero);
+    assert_eq!(snapshot.coverage_radar[1].student.id, mia.id);
+    assert_eq!(snapshot.coverage_radar[1].observation_count, 2);
+    assert_eq!(snapshot.coverage_radar[1].status, CoverageStatus::Low);
+
+    let mut state = AppState::new(april);
+    state.apply_snapshot(snapshot);
+    assert!(!state.daily_log_filter.has_active_filters());
+    assert_eq!(state.visible_daily_log_observations().len(), 2);
+
+    let social_id = state
+        .domain_tags
+        .iter()
+        .find(|t| t.name == "Social")
+        .unwrap()
+        .id;
+    let inquiry_id = state
+        .domain_tags
+        .iter()
+        .find(|t| t.name == "Inquiry")
+        .unwrap()
+        .id;
+
+    // Click Amy in Coverage Radar -> 0 April observations for Amy.
+    state.daily_log_filter.toggle_student(amy.id);
+    assert!(state.daily_log_filter.has_active_filters());
+    assert!(state.visible_daily_log_observations().is_empty());
+
+    // Clicking Amy again clears the student filter.
+    state.daily_log_filter.toggle_student(amy.id);
+    assert!(!state.daily_log_filter.has_active_filters());
+    assert_eq!(state.visible_daily_log_observations().len(), 2);
+
+    // Combine Starred + Social tag -> only obs_mia_starred_social.
+    state.daily_log_filter.set_sidebar(SidebarFilter::Starred);
+    state.daily_log_filter.toggle_tag(social_id);
+    let visible = state.visible_daily_log_observations();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].id, obs_mia_starred_social.id);
+
+    // Adding Inquiry tag (intersection) -> empty.
+    state.daily_log_filter.toggle_tag(inquiry_id);
+    assert!(state.visible_daily_log_observations().is_empty());
+
+    // Clear all filters restores both April observations.
+    state.daily_log_filter.clear_all();
+    assert!(!state.daily_log_filter.has_active_filters());
+    assert_eq!(state.visible_daily_log_observations().len(), 2);
+
+    // Full-Class cross-month search overrides month feed and ignores stale replies.
+    state.search.set_query("rocket");
+    assert!(state.search.is_active());
+    assert!(state.search.loading);
+    let march_results = store.search_observations(n2.id, "rocket").unwrap();
+    state.search.apply_results("stale-query", vec![]);
+    assert!(state.search.loading);
+    state.search.apply_results("rocket", march_results);
+    assert!(!state.search.loading);
+    let visible_search = state.visible_daily_log_observations();
+    assert_eq!(visible_search.len(), 1);
+    assert_eq!(visible_search[0].id, obs_march.id);
+
+    // Clearing search returns to the April feed.
+    state.search.clear();
+    assert!(!state.search.is_active());
+    assert_eq!(state.visible_daily_log_observations().len(), 2);
+    assert!(
+        state
+            .visible_daily_log_observations()
+            .iter()
+            .any(|o| o.id == obs_mia_unstarred_inquiry.id)
+    );
+
+    // Switching Class clears student selection and active search.
+    state.daily_log_filter.toggle_student(mia.id);
+    state.search.set_query("blocks");
+    state.select_class(k1.id);
+    assert!(state.daily_log_filter.selected_student_id.is_none());
+    assert!(!state.search.is_active());
+}

@@ -1,4 +1,5 @@
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::Input;
 use gpui_kit::component::{Icon, IconName, Sizable, h_flex};
 use gpui_kit::*;
 
@@ -113,10 +114,15 @@ pub fn render_top_bar(shell: &AppShell, cx: &mut Context<AppShell>) -> impl Into
                 )),
         )
         .child(
-            // Right: + Quick Note (⌘K) and Settings / Roster trigger
+            // Right: Full-Class search (⌘F), + Quick Note (⌘K), and Settings / Roster trigger
             h_flex()
                 .gap(Spacing::SM)
                 .items_center()
+                .child(
+                    div()
+                        .w(px(220.0))
+                        .child(Input::new(&shell.search_input).small().cleanable(true)),
+                )
                 .child(
                     Button::new("quick-note-btn")
                         .primary()

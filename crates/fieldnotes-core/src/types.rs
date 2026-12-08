@@ -238,6 +238,35 @@ pub struct AppSettings {
     pub coverage_radar_target: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverageStatus {
+    Zero,
+    Low,
+    Good,
+}
+
+impl CoverageStatus {
+    #[must_use]
+    pub const fn classify(count: u32, target: u32) -> Self {
+        if count == 0 {
+            Self::Zero
+        } else if count < target {
+            Self::Low
+        } else {
+            Self::Good
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoverageRadarEntry {
+    pub student: Student,
+    pub observation_count: u32,
+    pub target: u32,
+    pub status: CoverageStatus,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Observation {
     pub id: ObservationId,
@@ -287,6 +316,8 @@ pub struct ObservationFilter {
     pub since: Option<String>,
     pub until: Option<String>,
     pub starred_only: bool,
+    pub domain_tag_ids: Vec<DomainTagId>,
+    pub search_query: Option<String>,
 }
 
 impl Default for ObservationFilter {
@@ -298,6 +329,8 @@ impl Default for ObservationFilter {
             since: None,
             until: None,
             starred_only: false,
+            domain_tag_ids: Vec::new(),
+            search_query: None,
         }
     }
 }

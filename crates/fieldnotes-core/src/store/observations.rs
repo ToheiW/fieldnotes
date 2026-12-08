@@ -225,6 +225,49 @@ impl Store {
             sql.push_str(" AND o.starred = 1");
         }
 
+        for &tag_id in &filter.domain_tag_ids {
+            bound.push(SqlValue::Integer(tag_id.get()));
+            sql.push_str(&format!(
+                " AND EXISTS (
+                    SELECT 1 FROM observation_domain_tags odt
+                    WHERE odt.observation_id = o.id AND odt.domain_tag_id = ?{}
+                  )",
+                bound.len()
+            ));
+        }
+
+        if let Some(raw_query) = filter.search_query.as_deref() {
+            for token in search_tokens(raw_query) {
+                let pattern = format!("%{}%", escape_like(&token));
+                bound.push(SqlValue::Text(pattern));
+                let idx = bound.len();
+                sql.push_str(&format!(
+                    " AND (
+                        lower(o.raw_text) LIKE ?{idx} ESCAPE '\\'
+                        OR lower(COALESCE(o.context_text, '')) LIKE ?{idx} ESCAPE '\\'
+                        OR EXISTS (
+                            SELECT 1
+                            FROM observation_students os
+                            INNER JOIN students s ON s.id = os.student_id
+                            WHERE os.observation_id = o.id
+                              AND (
+                                lower(s.full_name) LIKE ?{idx} ESCAPE '\\'
+                                OR lower(s.short_name) LIKE ?{idx} ESCAPE '\\'
+                                OR lower(COALESCE(s.nickname, '')) LIKE ?{idx} ESCAPE '\\'
+                              )
+                        )
+                        OR EXISTS (
+                            SELECT 1
+                            FROM observation_domain_tags odt
+                            INNER JOIN domain_tags dt ON dt.id = odt.domain_tag_id
+                            WHERE odt.observation_id = o.id
+                              AND lower(dt.name) LIKE ?{idx} ESCAPE '\\'
+                        )
+                    )"
+                ));
+            }
+        }
+
         sql.push_str(" ORDER BY o.observed_at DESC, o.id DESC");
 
         let mut stmt = self.conn.prepare(&sql)?;
@@ -239,6 +282,23 @@ impl Store {
             observations.push(self.hydrate_observation(base)?);
         }
         Ok(observations)
+    }
+
+    /// Searches Observations across the entire active Class across all calendar months,
+    /// matching text, optional context/location, linked Student names/nicknames, and Domain Tags.
+    pub fn search_observations(
+        &self,
+        class_id: ClassId,
+        query: &str,
+    ) -> Result<Vec<Observation>, CoreError> {
+        if query.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        self.list_observations(&ObservationFilter {
+            class_id,
+            search_query: Some(query.to_owned()),
+            ..Default::default()
+        })
     }
 
     fn hydrate_observation(&self, mut obs: Observation) -> Result<Observation, CoreError> {
@@ -424,4 +484,33 @@ fn link_tags_auto_create(
         )?;
     }
     Ok(())
+}
+
+fn search_tokens(raw_query: &str) -> Vec<String> {
+    raw_query
+        .split_whitespace()
+        .filter_map(|part| {
+            let trimmed = part.trim_start_matches(['#', '@']);
+            let effective = if trimmed.is_empty() { part } else { trimmed };
+            if effective.is_empty() {
+                None
+            } else {
+                Some(effective.to_lowercase())
+            }
+        })
+        .collect()
+}
+
+fn escape_like(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                escaped.push('\\');
+                escaped.push(ch);
+            }
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
 }

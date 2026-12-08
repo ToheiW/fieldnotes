@@ -1,7 +1,7 @@
 use anyhow::Context as _;
 use fieldnotes_app::db_actor::DbActor;
 use fieldnotes_app::theme;
-use fieldnotes_app::views::{AppShell, CloseOverlay, OpenQuickCapture};
+use fieldnotes_app::views::{AppShell, CloseOverlay, FocusSearch, OpenQuickCapture};
 use fieldnotes_core::YearMonth;
 use gpui_kit::component::Root;
 use gpui_kit::*;
@@ -34,6 +34,7 @@ fn main() -> anyhow::Result<()> {
         theme::apply_theme(cx);
         cx.bind_keys([
             KeyBinding::new("cmd-k", OpenQuickCapture, None),
+            KeyBinding::new("cmd-f", FocusSearch, None),
             KeyBinding::new("escape", CloseOverlay, None),
         ]);
 

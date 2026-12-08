@@ -16,6 +16,7 @@ pub fn render_workspace(shell: &AppShell, cx: &mut Context<AppShell>) -> impl In
 
     v_flex()
         .flex_1()
+        .min_h_0()
         .w_full()
         .p(Spacing::XL)
         .gap(Spacing::LG)
@@ -23,6 +24,9 @@ pub fn render_workspace(shell: &AppShell, cx: &mut Context<AppShell>) -> impl In
         .child(match active_class {
             None => render_empty_class_card(cx).into_any_element(),
             Some(class) => v_flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
                 .gap(Spacing::LG)
                 .child(
                     h_flex()

@@ -10,20 +10,21 @@ use gpui_kit::*;
 use time::{OffsetDateTime, UtcOffset};
 
 use crate::db_actor::{DbActor, load_workspace_snapshot};
-use crate::state::{AppState, SettingsTab};
+use crate::state::{AppMode, AppState, SettingsTab};
 use crate::theme::Palette;
 use crate::views::quick_capture::render_quick_capture_modal;
 use crate::views::settings_sheet::render_settings_sheet;
 use crate::views::top_bar::render_top_bar;
 use crate::views::workspace::render_workspace;
 
-actions!(fieldnotes, [OpenQuickCapture, CloseOverlay]);
+actions!(fieldnotes, [OpenQuickCapture, FocusSearch, CloseOverlay]);
 
 pub struct AppShell {
     pub state: AppState,
     pub local_offset: UtcOffset,
     db: DbActor,
     focus_handle: FocusHandle,
+    pub search_input: Entity<InputState>,
     pub class_name_input: Entity<InputState>,
     pub class_year_input: Entity<InputState>,
     pub student_full_name_input: Entity<InputState>,
@@ -49,6 +50,8 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search class... (⌘F)"));
         let class_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Class (e.g. N2)"));
         let class_year_input = cx.new(|cx| InputState::new(window, cx).placeholder("2026-27"));
@@ -86,11 +89,19 @@ impl AppShell {
         )
         .detach();
 
+        cx.subscribe(&search_input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.on_search_query_changed(cx);
+            }
+        })
+        .detach();
+
         let shell = Self {
             state: AppState::new(initial_month),
             local_offset,
             db,
             focus_handle,
+            search_input,
             class_name_input,
             class_year_input,
             student_full_name_input,
@@ -313,7 +324,57 @@ impl AppShell {
         self.open_quick_capture_modal(window, cx);
     }
 
-    fn on_close_overlay(&mut self, _: &CloseOverlay, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_input
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    pub fn on_search_query_changed(&mut self, cx: &mut Context<Self>) {
+        let query = self.search_input.read(cx).value().to_string();
+        self.state.search.set_query(query);
+        if self.state.search.is_active() {
+            self.state.set_mode(AppMode::DailyLog);
+            self.refresh_search(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn refresh_search(&self, cx: &mut Context<Self>) {
+        let Some(class_id) = self.state.active_class_id else {
+            return;
+        };
+        let query = self.state.search.query.clone();
+        if query.trim().is_empty() {
+            return;
+        }
+        let query_for_db = query.clone();
+        let reply_rx = self
+            .db
+            .execute(move |store| store.search_observations(class_id, &query_for_db));
+
+        cx.spawn(async move |weak, cx| {
+            if let Ok(result) = reply_rx.recv_async().await {
+                let _ = weak.update(cx, |this, cx| {
+                    match result {
+                        Ok(observations) => this.state.search.apply_results(&query, observations),
+                        Err(err) => this.state.set_error(err.to_string()),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.search.clear();
+        self.search_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
+    fn on_close_overlay(&mut self, _: &CloseOverlay, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.quick_capture.open {
             self.state.close_quick_capture();
             cx.notify();
@@ -323,6 +384,8 @@ impl AppShell {
         } else if self.state.editing_observation.is_some() {
             self.state.cancel_edit_observation();
             cx.notify();
+        } else if self.state.search.is_active() {
+            self.clear_search(window, cx);
         }
     }
 
@@ -550,7 +613,12 @@ impl AppShell {
             if let Ok(result) = reply_rx.recv_async().await {
                 let _ = weak.update(cx, |this, cx| {
                     match result {
-                        Ok(snapshot) => this.state.apply_snapshot(snapshot),
+                        Ok(snapshot) => {
+                            this.state.apply_snapshot(snapshot);
+                            if this.state.search.is_active() {
+                                this.refresh_search(cx);
+                            }
+                        }
                         Err(err) => this.state.set_error(err.to_string()),
                     }
                     cx.notify();
@@ -567,6 +635,7 @@ impl Render for AppShell {
             .key_context("FieldNotes")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_open_quick_capture))
+            .on_action(cx.listener(Self::on_focus_search))
             .on_action(cx.listener(Self::on_close_overlay))
             .relative()
             .size_full()

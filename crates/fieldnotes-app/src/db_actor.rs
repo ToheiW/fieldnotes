@@ -108,6 +108,10 @@ pub fn load_workspace_snapshot(
         })?,
         None => Vec::new(),
     };
+    let coverage_radar = match active_class_id {
+        Some(class_id) => store.list_coverage_radar(class_id, month)?,
+        None => Vec::new(),
+    };
     let domain_tags = store.list_domain_tags()?;
     let settings = store.get_settings()?;
 
@@ -118,5 +122,6 @@ pub fn load_workspace_snapshot(
         domain_tags,
         settings,
         observations,
+        coverage_radar,
     })
 }

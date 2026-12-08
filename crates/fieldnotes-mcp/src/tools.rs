@@ -303,6 +303,7 @@ pub fn dispatch_tool(store: &mut Store, name: &str, arguments: Value) -> ToolDis
                         since: parsed.since,
                         until: parsed.until,
                         starred_only: parsed.starred_only,
+                        ..Default::default()
                     };
                     match store.list_observations(&filter) {
                         Ok(observations) => ToolDispatchOutcome::Result(tool_result_ok(&json!({
