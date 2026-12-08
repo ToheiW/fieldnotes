@@ -1,0 +1,228 @@
+use std::time::Duration;
+
+use fieldnotes_core::{ObservationId, ReportStatus, StudentId};
+use gpui_kit::*;
+
+use crate::db_actor::{load_report_studio_student, load_workspace_snapshot};
+use crate::views::app_shell::AppShell;
+
+impl AppShell {
+    pub fn on_report_studio_search_changed(&mut self, cx: &mut Context<Self>) {
+        let query = self.report_studio_search_input.read(cx).value().to_string();
+        self.state.report_studio.set_student_search(query);
+        cx.notify();
+    }
+
+    pub fn on_report_editor_changed(&mut self, cx: &mut Context<Self>) {
+        if self.syncing_report_editor {
+            return;
+        }
+        let next_text = self.report_editor_input.read(cx).value().to_string();
+        if next_text == self.state.report_studio.draft_text {
+            return;
+        }
+        self.state.report_studio.on_draft_text_changed(next_text);
+        self.schedule_report_autosave(cx);
+        cx.notify();
+    }
+
+    pub fn select_report_studio_student(
+        &mut self,
+        student_id: StudentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.report_studio.selected_student_id == Some(student_id) {
+            return;
+        }
+        if self.state.report_studio.is_dirty() {
+            self.flush_report_draft_now(cx);
+        }
+        self.state.select_report_student(student_id);
+        let initial_text = self.state.report_studio.draft_text.clone();
+        self.sync_report_editor_value(initial_text, window, cx);
+        self.load_selected_report_student_data(cx);
+        cx.notify();
+    }
+
+    pub fn load_selected_report_student_data(&self, cx: &mut Context<Self>) {
+        let Some(class_id) = self.state.active_class_id else {
+            return;
+        };
+        let Some(student_id) = self.state.report_studio.selected_student_id else {
+            return;
+        };
+        let month = self.state.active_month;
+        let reply_rx = self
+            .db
+            .execute(move |store| load_report_studio_student(store, class_id, student_id, month));
+
+        cx.spawn(async move |weak, cx| {
+            if let Ok(result) = reply_rx.recv_async().await {
+                let _ = weak.update(cx, |this, cx| {
+                    match result {
+                        Ok(data) => this.state.apply_report_studio_student_data(data),
+                        Err(err) => this.state.set_error(err.to_string()),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn sync_report_editor_value(
+        &mut self,
+        value: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.syncing_report_editor = true;
+        self.report_editor_input
+            .update(cx, |input, cx| input.set_value(value, window, cx));
+        self.syncing_report_editor = false;
+    }
+
+    pub fn toggle_report_observation_used(
+        &mut self,
+        observation_id: ObservationId,
+        used: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(class_id) = self.state.active_class_id else {
+            return;
+        };
+        let Some(student_id) = self.state.report_studio.selected_student_id else {
+            return;
+        };
+        let month = self.state.active_month;
+        let reply_rx = self.db.execute(move |store| {
+            store.toggle_observation_used(student_id, month, observation_id, used)?;
+            let snapshot = load_workspace_snapshot(store, Some(class_id), month)?;
+            let student_data = load_report_studio_student(store, class_id, student_id, month)?;
+            Ok((snapshot, student_data))
+        });
+
+        cx.spawn(async move |weak, cx| {
+            if let Ok(result) = reply_rx.recv_async().await {
+                let _ = weak.update(cx, |this, cx| {
+                    match result {
+                        Ok((snapshot, student_data)) => {
+                            this.state.apply_snapshot(snapshot);
+                            this.state.apply_report_studio_student_data(student_data);
+                        }
+                        Err(err) => this.state.set_error(err.to_string()),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn set_selected_report_status(&mut self, status: ReportStatus, cx: &mut Context<Self>) {
+        let Some(class_id) = self.state.active_class_id else {
+            return;
+        };
+        let Some(student_id) = self.state.report_studio.selected_student_id else {
+            return;
+        };
+        let month = self.state.active_month;
+        let dirty_text = if self.state.report_studio.is_dirty() {
+            Some(self.state.report_studio.draft_text.clone())
+        } else {
+            None
+        };
+        let reply_rx = self.db.execute(move |store| {
+            if let Some(text) = dirty_text {
+                store.save_teacher_report_draft(student_id, month, &text)?;
+            }
+            store.set_report_status(student_id, month, status)?;
+            let snapshot = load_workspace_snapshot(store, Some(class_id), month)?;
+            let student_data = load_report_studio_student(store, class_id, student_id, month)?;
+            Ok((snapshot, student_data))
+        });
+
+        cx.spawn(async move |weak, cx| {
+            if let Ok(result) = reply_rx.recv_async().await {
+                let _ = weak.update(cx, |this, cx| {
+                    match result {
+                        Ok((snapshot, student_data)) => {
+                            let saved = this.state.report_studio.draft_text.clone();
+                            this.state.report_studio.mark_saved(&saved);
+                            this.state.apply_snapshot(snapshot);
+                            this.state.apply_report_studio_student_data(student_data);
+                        }
+                        Err(err) => this.state.set_error(err.to_string()),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn copy_report_for_school_template(&mut self, cx: &mut Context<Self>) {
+        let text = self.state.report_studio.draft_text.clone();
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.state.report_studio.mark_copied();
+        cx.notify();
+    }
+
+    fn schedule_report_autosave(&mut self, cx: &mut Context<Self>) {
+        self.report_autosave_generation = self.report_autosave_generation.wrapping_add(1);
+        let target_gen = self.report_autosave_generation;
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(450))
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.report_autosave_generation == target_gen
+                    && this.state.report_studio.is_dirty()
+                {
+                    this.flush_report_draft_now(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn flush_report_draft_now(&mut self, cx: &mut Context<Self>) {
+        let Some(class_id) = self.state.active_class_id else {
+            return;
+        };
+        let Some(student_id) = self.state.report_studio.selected_student_id else {
+            return;
+        };
+        let month = self.state.active_month;
+        let text_to_save = self.state.report_studio.draft_text.clone();
+        let saved_copy = text_to_save.clone();
+        self.state.report_studio.mark_saving();
+        cx.notify();
+
+        let reply_rx = self.db.execute(move |store| {
+            store.save_teacher_report_draft(student_id, month, &text_to_save)?;
+            load_workspace_snapshot(store, Some(class_id), month)
+        });
+
+        cx.spawn(async move |weak, cx| {
+            if let Ok(result) = reply_rx.recv_async().await {
+                let _ = weak.update(cx, |this, cx| {
+                    match result {
+                        Ok(snapshot) => {
+                            if this.state.report_studio.selected_student_id == Some(student_id)
+                                && this.state.active_month == month
+                            {
+                                this.state.report_studio.mark_saved(&saved_copy);
+                            }
+                            this.state.apply_snapshot(snapshot);
+                        }
+                        Err(err) => this.state.set_error(err.to_string()),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+}

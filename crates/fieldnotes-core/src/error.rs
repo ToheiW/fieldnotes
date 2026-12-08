@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-use crate::types::Class;
+use crate::types::{Class, ReportId, ReportStatus, StudentId, YearMonth};
 
 #[derive(Debug, Error)]
 pub enum CoreError {
@@ -30,6 +30,18 @@ pub enum CoreError {
 
     #[error("multiple active classes exist; specify class_id explicitly")]
     AmbiguousActiveClass(Vec<Class>),
+
+    #[error(
+        "cannot overwrite report {report_id} for student {student_id} in {month}: {reason}; pass force=true to override"
+    )]
+    ReportOverwriteConflict {
+        report_id: ReportId,
+        student_id: StudentId,
+        month: YearMonth,
+        status: ReportStatus,
+        teacher_edited: bool,
+        reason: &'static str,
+    },
 
     #[error("could not determine macOS Application Support directory")]
     DataDirectoryUnavailable,

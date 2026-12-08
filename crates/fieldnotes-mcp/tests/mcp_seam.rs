@@ -57,11 +57,14 @@ fn initialize_notifications_ping_and_tools_list() {
             "list_classes",
             "create_class",
             "upsert_students",
+            "list_students_with_coverage",
             "create_observation",
             "list_observations",
             "list_inbox_items",
             "create_inbox_item",
             "resolve_inbox_item",
+            "get_previous_report",
+            "save_report_draft",
         ]
     );
 }
@@ -430,6 +433,286 @@ fn inbox_item_tools_ingest_list_split_and_resolve() {
         json!({ "inbox_item_id": 99999 }),
     );
     assert_eq!(missing["result"]["isError"], true);
+}
+
+#[test]
+fn report_studio_mcp_tools_coverage_rollover_previous_report_and_overwrite_guards() {
+    use fieldnotes_core::{ReportStatus, StudentId, YearMonth};
+
+    let mut store = Store::open_in_memory().unwrap();
+    let mut server = McpServer::new(Store::open_in_memory().unwrap());
+
+    // Setup class & two students via MCP tools.
+    call_tool(
+        &mut server,
+        1,
+        "create_class",
+        json!({ "name": "N2", "academic_year": "2026-27" }),
+    );
+    let upserted = call_tool(
+        &mut server,
+        2,
+        "upsert_students",
+        json!({
+            "students": [
+                { "full_name": "Lucas Park", "short_name": "Lucas", "pronouns": "he/him" },
+                { "full_name": "Mia Lin", "short_name": "Mia", "pronouns": "she/her" }
+            ]
+        }),
+    );
+    let upserted_payload: Value =
+        serde_json::from_str(upserted["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let students = upserted_payload["students"].as_array().unwrap();
+    let lucas_id = students
+        .iter()
+        .find(|s| s["short_name"] == "Lucas")
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let mia_id = students.iter().find(|s| s["short_name"] == "Mia").unwrap()["id"]
+        .as_i64()
+        .unwrap();
+
+    // Create a late-March observation for Lucas and a shared April observation.
+    let late_march_resp = call_tool(
+        &mut server,
+        3,
+        "create_observation",
+        json!({
+            "raw_text": "Tied his shoes without help.",
+            "student_ids": [lucas_id],
+            "is_milestone": true,
+            "observed_at": "2026-03-29T10:00:00Z",
+            "tags": ["Self-Help"]
+        }),
+    );
+    let late_march_payload: Value = serde_json::from_str(
+        late_march_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let late_march_id = late_march_payload["observation"]["id"].as_i64().unwrap();
+
+    let april_resp = call_tool(
+        &mut server,
+        4,
+        "create_observation",
+        json!({
+            "raw_text": "Built a tall block bridge together.",
+            "student_ids": [lucas_id, mia_id],
+            "observed_at": "2026-04-08T09:30:00Z",
+            "tags": ["Social"]
+        }),
+    );
+    let april_payload: Value =
+        serde_json::from_str(april_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let april_obs_id = april_payload["observation"]["id"].as_i64().unwrap();
+
+    // Save Lucas's March draft so get_previous_report has data when querying April.
+    let march_draft = call_tool(
+        &mut server,
+        5,
+        "save_report_draft",
+        json!({
+            "student_id": lucas_id,
+            "month": "2026-03",
+            "draft_text": "Lucas had a joyful March.",
+            "used_observation_ids": []
+        }),
+    );
+    assert_eq!(march_draft["result"]["isError"], false);
+
+    // get_previous_report for April returns March report.
+    let prev_resp = call_tool(
+        &mut server,
+        6,
+        "get_previous_report",
+        json!({ "student_id": lucas_id, "month": "2026-04" }),
+    );
+    assert_eq!(prev_resp["result"]["isError"], false);
+    let prev_payload: Value =
+        serde_json::from_str(prev_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(prev_payload["previous_month"], "2026-03");
+    assert_eq!(
+        prev_payload["report"]["draft_text"],
+        "Lucas had a joyful March."
+    );
+    assert_eq!(prev_payload["report"]["status"], "draft");
+
+    // list_observations with include_prior_unused=true pulls late_march_id into April.
+    let rollover_resp = call_tool(
+        &mut server,
+        7,
+        "list_observations",
+        json!({
+            "student_id": lucas_id,
+            "month": "2026-04",
+            "include_prior_unused": true,
+            "include_used": true
+        }),
+    );
+    assert_eq!(rollover_resp["result"]["isError"], false);
+    let rollover_payload: Value = serde_json::from_str(
+        rollover_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let obs_ids: Vec<i64> = rollover_payload["observations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(obs_ids, vec![april_obs_id, late_march_id]);
+
+    // save_report_draft for Lucas's April report uses both april_obs_id and late_march_id.
+    let april_draft = call_tool(
+        &mut server,
+        8,
+        "save_report_draft",
+        json!({
+            "student_id": lucas_id,
+            "month": "2026-04",
+            "draft_text": "Lucas grew in independence and collaboration in April.",
+            "used_observation_ids": [april_obs_id, late_march_id]
+        }),
+    );
+    assert_eq!(april_draft["result"]["isError"], false);
+
+    // list_observations with include_used=false excludes used items for Lucas, keeps april_obs_id for Mia.
+    let lucas_unused = call_tool(
+        &mut server,
+        9,
+        "list_observations",
+        json!({
+            "student_id": lucas_id,
+            "month": "2026-04",
+            "include_prior_unused": true,
+            "include_used": false
+        }),
+    );
+    let lucas_unused_payload: Value = serde_json::from_str(
+        lucas_unused["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        lucas_unused_payload["observations"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    let mia_unused = call_tool(
+        &mut server,
+        10,
+        "list_observations",
+        json!({
+            "student_id": mia_id,
+            "month": "2026-04",
+            "include_used": false
+        }),
+    );
+    let mia_unused_payload: Value =
+        serde_json::from_str(mia_unused["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let mia_obs = mia_unused_payload["observations"].as_array().unwrap();
+    assert_eq!(mia_obs.len(), 1);
+    assert_eq!(mia_obs[0]["id"], april_obs_id);
+    assert_eq!(mia_obs[0]["used_in_report"], false);
+
+    // list_students_with_coverage returns coverage counts + report status.
+    let cov_resp = call_tool(
+        &mut server,
+        11,
+        "list_students_with_coverage",
+        json!({ "month": "2026-04" }),
+    );
+    assert_eq!(cov_resp["result"]["isError"], false);
+    let cov_payload: Value =
+        serde_json::from_str(cov_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let cov_students = cov_payload["students"].as_array().unwrap();
+    assert_eq!(cov_students.len(), 2);
+    let lucas_cov = cov_students
+        .iter()
+        .find(|s| s["student"]["id"] == lucas_id)
+        .unwrap();
+    assert_eq!(lucas_cov["observation_count"], 1);
+    assert_eq!(lucas_cov["coverage_status"], "low");
+    assert_eq!(lucas_cov["report_status"], "draft");
+
+    // Test Done and teacher_edited overwrite guards via a fresh Store-backed server.
+    let cls = store
+        .create_class(&fieldnotes_core::CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let stu = store
+        .create_student(&fieldnotes_core::CreateStudent {
+            class_id: cls.id,
+            full_name: "Noah Kim".to_owned(),
+            short_name: "Noah".to_owned(),
+            nickname: None,
+            pronouns: "he/him".to_owned(),
+            avatar_color: "sage".to_owned(),
+        })
+        .unwrap();
+    store
+        .save_teacher_report_draft(stu.id, YearMonth::new(2026, 4).unwrap(), "Teacher prose.")
+        .unwrap();
+    store
+        .set_report_status(
+            StudentId::new(stu.id.get()),
+            YearMonth::new(2026, 4).unwrap(),
+            ReportStatus::Done,
+        )
+        .unwrap();
+
+    let mut guarded_server = McpServer::new(store);
+    let conflict = call_tool(
+        &mut guarded_server,
+        12,
+        "save_report_draft",
+        json!({
+            "student_id": stu.id.get(),
+            "month": "2026-04",
+            "draft_text": "Attempted overwrite",
+            "used_observation_ids": []
+        }),
+    );
+    assert_eq!(conflict["result"]["isError"], true);
+    let conflict_payload: Value =
+        serde_json::from_str(conflict["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        conflict_payload["details"]["code"],
+        "report_overwrite_conflict"
+    );
+    assert_eq!(conflict_payload["details"]["force_required"], true);
+    assert_eq!(conflict_payload["details"]["status"], "done");
+
+    let forced = call_tool(
+        &mut guarded_server,
+        13,
+        "save_report_draft",
+        json!({
+            "student_id": stu.id.get(),
+            "month": "2026-04",
+            "draft_text": "Forced draft overwrite",
+            "used_observation_ids": [],
+            "force": true
+        }),
+    );
+    assert_eq!(forced["result"]["isError"], false);
+    let forced_payload: Value =
+        serde_json::from_str(forced["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(forced_payload["report"]["status"], "draft");
+    assert_eq!(
+        forced_payload["report"]["draft_text"],
+        "Forced draft overwrite"
+    );
 }
 
 fn call_tool(server: &mut McpServer, id: i64, name: &str, arguments: Value) -> Value {

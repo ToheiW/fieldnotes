@@ -3,6 +3,7 @@ mod coverage;
 mod domain_tags;
 mod inbox_items;
 mod observations;
+mod reports;
 mod settings;
 mod students;
 

@@ -3,9 +3,10 @@ use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::state::{AppMode, SettingsTab};
-use crate::theme::{FontSize, Palette, Radius, Spacing, semantic_pill_colors};
+use crate::theme::{FontSize, Palette, Radius, Spacing};
 use crate::views::app_shell::AppShell;
 use crate::views::daily_log::render_daily_log;
+use crate::views::report_studio::render_report_studio;
 
 pub fn render_workspace(shell: &AppShell, cx: &mut Context<AppShell>) -> impl IntoElement {
     let active_class = shell.state.active_class().cloned();
@@ -73,9 +74,7 @@ pub fn render_workspace(shell: &AppShell, cx: &mut Context<AppShell>) -> impl In
                 )
                 .child(match mode {
                     AppMode::DailyLog => render_daily_log(shell, cx).into_any_element(),
-                    AppMode::ReportStudio => {
-                        render_student_chips_card(&active_students, cx).into_any_element()
-                    }
+                    AppMode::ReportStudio => render_report_studio(shell, cx).into_any_element(),
                 })
                 .into_any_element(),
         })
@@ -114,68 +113,4 @@ fn render_empty_class_card(cx: &mut Context<AppShell>) -> impl IntoElement {
                     })),
             ),
         )
-}
-
-fn render_student_chips_card(
-    students: &[fieldnotes_core::Student],
-    cx: &mut Context<AppShell>,
-) -> impl IntoElement {
-    v_flex()
-        .w_full()
-        .p(Spacing::LG)
-        .gap(Spacing::MD)
-        .rounded(Radius::LG)
-        .bg(Palette::surface())
-        .border_1()
-        .border_color(Palette::border())
-        .child(
-            div()
-                .text_size(FontSize::SM)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(Palette::text_secondary())
-                .child("Class Roster"),
-        )
-        .child(if students.is_empty() {
-            h_flex()
-                .gap(Spacing::MD)
-                .items_center()
-                .child(
-                    div()
-                        .text_size(FontSize::SM)
-                        .text_color(Palette::text_muted())
-                        .child("No active students yet. Add students in Settings or import via fieldnotes-mcp."),
-                )
-                .child(
-                    Button::new("add-students-empty-btn")
-                        .ghost()
-                        .small()
-                        .label("Add Students")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_settings(SettingsTab::Students, window, cx);
-                        })),
-                )
-                .into_any_element()
-        } else {
-            h_flex()
-                .flex_wrap()
-                .gap(Spacing::SM)
-                .children(students.iter().map(|student| {
-                    let (bg, fg) = semantic_pill_colors(&student.avatar_color);
-                    let pronouns = if student.pronouns.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" · {}", student.pronouns)
-                    };
-                    h_flex()
-                        .px(Spacing::MD)
-                        .py(px(5.0))
-                        .rounded(Radius::PILL)
-                        .bg(bg)
-                        .text_color(fg)
-                        .text_size(FontSize::SM)
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(format!("{}{pronouns}", student.short_name))
-                }))
-                .into_any_element()
-        })
 }

@@ -122,6 +122,20 @@ impl YearMonth {
         };
         format!("{month_name} {}", self.year)
     }
+
+    /// Returns the inclusive UTC RFC 3339 start timestamp for the last `days` calendar
+    /// days of this month (used as the fallback late-month rollover tail window).
+    #[must_use]
+    pub fn tail_window_start_utc(self, days: u8) -> String {
+        let month_enum = Month::try_from(self.month).unwrap_or(Month::January);
+        let days_in_month = time::util::days_in_month(month_enum, i32::from(self.year));
+        let span = days.clamp(1, days_in_month);
+        let start_day = days_in_month - span + 1;
+        format!(
+            "{:04}-{:02}-{:02}T00:00:00Z",
+            self.year, self.month, start_day
+        )
+    }
 }
 
 impl fmt::Display for YearMonth {
@@ -267,6 +281,81 @@ pub struct CoverageRadarEntry {
     pub status: CoverageStatus,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportStatus {
+    Todo,
+    Draft,
+    Done,
+}
+
+impl ReportStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::Draft => "draft",
+            Self::Done => "done",
+        }
+    }
+
+    #[must_use]
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            Self::Todo => "To Do",
+            Self::Draft => "Draft",
+            Self::Done => "Done",
+        }
+    }
+}
+
+impl FromStr for ReportStatus {
+    type Err = CoreError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "todo" => Ok(Self::Todo),
+            "draft" => Ok(Self::Draft),
+            "done" => Ok(Self::Done),
+            other => Err(CoreError::Validation(format!(
+                "invalid report status '{other}'"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    pub id: ReportId,
+    pub student_id: StudentId,
+    pub month: YearMonth,
+    pub status: ReportStatus,
+    pub draft_text: String,
+    pub teacher_edited: bool,
+    pub updated_at: String,
+    pub used_observation_ids: Vec<ObservationId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveReportDraft {
+    pub student_id: StudentId,
+    pub month: YearMonth,
+    pub draft_text: String,
+    pub used_observation_ids: Vec<ObservationId>,
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudentWithCoverage {
+    pub student: Student,
+    pub observation_count: u32,
+    pub target: u32,
+    pub coverage_status: CoverageStatus,
+    pub report_status: ReportStatus,
+    pub report_id: Option<ReportId>,
+    pub teacher_edited: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Observation {
     pub id: ObservationId,
@@ -281,6 +370,10 @@ pub struct Observation {
     pub updated_at: String,
     pub students: Vec<Student>,
     pub domain_tags: Vec<DomainTag>,
+    #[serde(default)]
+    pub used_in_report: bool,
+    #[serde(default)]
+    pub used_by_student_ids: Vec<StudentId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -315,6 +408,8 @@ pub struct ObservationFilter {
     pub month: Option<YearMonth>,
     pub since: Option<String>,
     pub until: Option<String>,
+    pub include_prior_unused: bool,
+    pub include_used: bool,
     pub starred_only: bool,
     pub domain_tag_ids: Vec<DomainTagId>,
     pub search_query: Option<String>,
@@ -380,6 +475,8 @@ impl Default for ObservationFilter {
             month: None,
             since: None,
             until: None,
+            include_prior_unused: false,
+            include_used: true,
             starred_only: false,
             domain_tag_ids: Vec::new(),
             search_query: None,

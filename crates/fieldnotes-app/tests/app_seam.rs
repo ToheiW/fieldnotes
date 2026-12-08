@@ -591,3 +591,140 @@ fn quick_capture_zero_student_routes_to_inbox_and_unsorted_triage_view_model_spl
     assert_eq!(state.unresolved_inbox_count(), 0);
     assert_eq!(state.observations.len(), 2);
 }
+
+#[test]
+fn report_studio_view_model_transitions_and_student_loader() {
+    use fieldnotes_app::db_actor::load_report_studio_student;
+    use fieldnotes_app::state::AutoSaveStatus;
+    use fieldnotes_core::{CreateObservation, ReportStatus};
+
+    let mut store = Store::open_in_memory().unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let lucas = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Lucas Park".to_owned(),
+            short_name: "Lucas".to_owned(),
+            nickname: Some("Lulu".to_owned()),
+            pronouns: "he/him".to_owned(),
+            avatar_color: "sky".to_owned(),
+        })
+        .unwrap();
+    let mia = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Mia Lin".to_owned(),
+            short_name: "Mia".to_owned(),
+            nickname: None,
+            pronouns: "she/her".to_owned(),
+            avatar_color: "lavender".to_owned(),
+        })
+        .unwrap();
+
+    let march = YearMonth::new(2026, 3).unwrap();
+    let april = YearMonth::new(2026, 4).unwrap();
+
+    let late_march_obs = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Helped set up mats for rest time.".to_owned(),
+            student_ids: vec![lucas.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-03-30T11:00:00Z".to_owned()),
+            tags: vec!["Self-Help".to_owned()],
+        })
+        .unwrap();
+    let april_quote = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "\"Look how tall our bridge is!\"".to_owned(),
+            student_ids: vec![lucas.id, mia.id],
+            is_quote: true,
+            is_milestone: false,
+            starred: true,
+            context_text: Some("Block Corner".to_owned()),
+            observed_at: Some("2026-04-08T10:00:00Z".to_owned()),
+            tags: vec!["Social".to_owned()],
+        })
+        .unwrap();
+
+    // March finalized report for Lucas; April Done report for Mia.
+    store
+        .save_teacher_report_draft(lucas.id, march, "March report for Lucas.")
+        .unwrap();
+    store
+        .set_report_status(lucas.id, march, ReportStatus::Done)
+        .unwrap();
+    store
+        .save_teacher_report_draft(mia.id, april, "Mia had a wonderful April.")
+        .unwrap();
+    store
+        .set_report_status(mia.id, april, ReportStatus::Done)
+        .unwrap();
+
+    let snap = load_workspace_snapshot(&store, Some(n2.id), april).unwrap();
+    let mut state = AppState::new(april);
+    state.apply_snapshot(snap);
+
+    // Progress summary: 1 / 2 Done.
+    assert_eq!(state.report_studio_progress(), (1, 2));
+    // Auto-selects first student in roster.
+    assert!(state.report_studio.selected_student_id.is_some());
+
+    // Search filters by nickname/name case-insensitively.
+    state.report_studio.set_student_search("lulu");
+    let filtered = state.filtered_report_roster();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].student.id, lucas.id);
+    state.report_studio.set_student_search("");
+
+    // Load Lucas's student data (includes late-March rollover + March previous report).
+    let lucas_data = load_report_studio_student(&store, n2.id, lucas.id, april).unwrap();
+    assert_eq!(lucas_data.evidence.len(), 2);
+    assert_eq!(lucas_data.evidence[0].id, april_quote.id);
+    assert_eq!(lucas_data.evidence[1].id, late_march_obs.id);
+    assert_eq!(
+        lucas_data.previous_report.as_ref().unwrap().draft_text,
+        "March report for Lucas."
+    );
+
+    state.select_report_student(lucas.id);
+    state.apply_report_studio_student_data(lucas_data);
+
+    // Editing draft text updates word count and dirty/auto-save state.
+    state
+        .report_studio
+        .on_draft_text_changed("Lucas showed steady growth this month.".to_owned());
+    assert_eq!(state.report_studio.word_count(), 6);
+    assert!(state.report_studio.is_dirty());
+    assert_eq!(
+        state.report_studio.auto_save_status,
+        AutoSaveStatus::Unsaved
+    );
+
+    state.report_studio.mark_saving();
+    assert_eq!(state.report_studio.auto_save_status, AutoSaveStatus::Saving);
+
+    state
+        .report_studio
+        .mark_saved("Lucas showed steady growth this month.");
+    assert!(!state.report_studio.is_dirty());
+    assert_eq!(state.report_studio.auto_save_status, AutoSaveStatus::Saved);
+
+    // Compare Prev Month and Copy feedback toggles.
+    assert!(!state.report_studio.compare_prev_month);
+    state.report_studio.toggle_compare_prev_month();
+    assert!(state.report_studio.compare_prev_month);
+
+    assert!(!state.report_studio.copied_feedback);
+    state.report_studio.mark_copied();
+    assert!(state.report_studio.copied_feedback);
+}

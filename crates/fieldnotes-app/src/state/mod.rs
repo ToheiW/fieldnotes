@@ -1,11 +1,12 @@
 pub mod daily_log;
 pub mod filters;
 pub mod quick_capture;
+pub mod report_studio;
 pub mod unsorted;
 
 use fieldnotes_core::{
     AppSettings, Class, ClassId, CoverageRadarEntry, DomainTag, DomainTagId, InboxItem,
-    Observation, Student, StudentId, YearMonth,
+    Observation, Report, Student, StudentId, StudentWithCoverage, YearMonth,
 };
 
 pub use daily_log::{
@@ -16,6 +17,9 @@ pub use filters::{DailyLogFilterState, SearchState, SidebarFilter};
 pub use quick_capture::{
     AutocompleteSuggestions, QuickCaptureDateChoice, QuickCaptureState, QuickCaptureSubmission,
     autocomplete_candidates,
+};
+pub use report_studio::{
+    AutoSaveStatus, ReportStudioState, ReportStudioStudentData, count_words, progress_counts,
 };
 pub use unsorted::{InboxTriageState, TriageDraftObservation, inbox_source_label};
 
@@ -42,6 +46,8 @@ pub struct WorkspaceSnapshot {
     pub settings: AppSettings,
     pub observations: Vec<Observation>,
     pub coverage_radar: Vec<CoverageRadarEntry>,
+    pub report_roster: Vec<StudentWithCoverage>,
+    pub reports: Vec<Report>,
     pub inbox_items: Vec<InboxItem>,
 }
 
@@ -57,6 +63,9 @@ pub struct AppState {
     pub settings: AppSettings,
     pub observations: Vec<Observation>,
     pub coverage_radar: Vec<CoverageRadarEntry>,
+    pub report_roster: Vec<StudentWithCoverage>,
+    pub reports: Vec<Report>,
+    pub report_studio: ReportStudioState,
     pub daily_log_filter: DailyLogFilterState,
     pub search: SearchState,
     pub inbox_items: Vec<InboxItem>,
@@ -86,6 +95,9 @@ impl AppState {
             },
             observations: Vec::new(),
             coverage_radar: Vec::new(),
+            report_roster: Vec::new(),
+            reports: Vec::new(),
+            report_studio: ReportStudioState::default(),
             daily_log_filter: DailyLogFilterState::default(),
             search: SearchState::default(),
             inbox_items: Vec::new(),
@@ -108,6 +120,10 @@ impl AppState {
         self.settings = snapshot.settings;
         self.observations = snapshot.observations;
         self.coverage_radar = snapshot.coverage_radar;
+        self.report_roster = snapshot.report_roster;
+        self.reports = snapshot.reports;
+        self.report_studio
+            .reconcile_with_snapshot(&self.report_roster, &self.reports);
         if let Some(selected_id) = self.daily_log_filter.selected_student_id
             && !self.students.iter().any(|s| s.id == selected_id)
         {
@@ -146,16 +162,27 @@ impl AppState {
         self.daily_log_filter.clear_student();
         self.search.clear();
         self.triaging_inbox = None;
+        self.report_studio.clear_selection();
     }
 
     pub fn prev_month(&mut self) {
         self.active_month = self.active_month.prev();
         self.editing_observation = None;
+        self.report_studio.last_saved_text.clear();
+        self.report_studio.draft_text.clear();
+        self.report_studio.auto_save_status = AutoSaveStatus::Idle;
+        self.report_studio.previous_report = None;
+        self.report_studio.student_evidence.clear();
     }
 
     pub fn next_month(&mut self) {
         self.active_month = self.active_month.next();
         self.editing_observation = None;
+        self.report_studio.last_saved_text.clear();
+        self.report_studio.draft_text.clear();
+        self.report_studio.auto_save_status = AutoSaveStatus::Idle;
+        self.report_studio.previous_report = None;
+        self.report_studio.student_evidence.clear();
     }
 
     pub fn open_settings(&mut self, tab: SettingsTab) {
@@ -258,5 +285,41 @@ impl AppState {
             .filter(|obs| self.daily_log_filter.matches(obs))
             .cloned()
             .collect()
+    }
+
+    #[must_use]
+    pub fn report_studio_progress(&self) -> (usize, usize) {
+        progress_counts(&self.report_roster)
+    }
+
+    #[must_use]
+    pub fn filtered_report_roster(&self) -> Vec<&StudentWithCoverage> {
+        self.report_studio.filter_roster(&self.report_roster)
+    }
+
+    pub fn select_report_student(&mut self, student_id: StudentId) {
+        let existing = self
+            .reports
+            .iter()
+            .find(|r| r.student_id == student_id)
+            .cloned();
+        self.report_studio
+            .select_student(student_id, existing.as_ref());
+    }
+
+    #[must_use]
+    pub fn selected_report_student(&self) -> Option<&Student> {
+        let id = self.report_studio.selected_student_id?;
+        self.students.iter().find(|s| s.id == id)
+    }
+
+    #[must_use]
+    pub fn selected_report(&self) -> Option<&Report> {
+        let id = self.report_studio.selected_student_id?;
+        self.reports.iter().find(|r| r.student_id == id)
+    }
+
+    pub fn apply_report_studio_student_data(&mut self, data: ReportStudioStudentData) {
+        self.report_studio.apply_student_data(data);
     }
 }

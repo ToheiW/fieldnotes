@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 use std::thread;
 
-use fieldnotes_core::{ClassId, CoreError, ObservationFilter, Store, YearMonth};
+use fieldnotes_core::{ClassId, CoreError, ObservationFilter, Store, StudentId, YearMonth};
 
-use crate::state::WorkspaceSnapshot;
+use crate::state::{ReportStudioStudentData, WorkspaceSnapshot};
 
 type DbJob = Box<dyn FnOnce(&mut Store) + Send + 'static>;
 
@@ -112,6 +112,14 @@ pub fn load_workspace_snapshot(
         Some(class_id) => store.list_coverage_radar(class_id, month)?,
         None => Vec::new(),
     };
+    let report_roster = match active_class_id {
+        Some(class_id) => store.list_students_with_coverage(class_id, month)?,
+        None => Vec::new(),
+    };
+    let reports = match active_class_id {
+        Some(class_id) => store.list_reports_for_class(class_id, month)?,
+        None => Vec::new(),
+    };
     let inbox_items = match active_class_id {
         Some(class_id) => store.list_inbox_items(class_id, false)?,
         None => Vec::new(),
@@ -127,6 +135,35 @@ pub fn load_workspace_snapshot(
         settings,
         observations,
         coverage_radar,
+        report_roster,
+        reports,
         inbox_items,
+    })
+}
+
+/// Loads the selected Student's Report Studio evidence (including unused late-prior-month
+/// rollover Observations with per-Student `used_in_report` state) and previous month's Report.
+pub fn load_report_studio_student(
+    store: &Store,
+    class_id: ClassId,
+    student_id: StudentId,
+    month: YearMonth,
+) -> Result<ReportStudioStudentData, CoreError> {
+    let report = store.get_report(student_id, month)?;
+    let previous_report = store.get_previous_report(student_id, month)?;
+    let evidence = store.list_observations(&ObservationFilter {
+        class_id,
+        student_id: Some(student_id),
+        month: Some(month),
+        include_prior_unused: true,
+        include_used: true,
+        ..Default::default()
+    })?;
+    Ok(ReportStudioStudentData {
+        student_id,
+        month,
+        report,
+        previous_report,
+        evidence,
     })
 }

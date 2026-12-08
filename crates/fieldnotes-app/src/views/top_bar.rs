@@ -164,8 +164,13 @@ fn mode_segment(
         } else {
             FontWeight::MEDIUM
         })
-        .on_click(cx.listener(move |this, _, _, cx| {
+        .on_click(cx.listener(move |this, _, window, cx| {
             this.state.set_mode(target);
+            if target == AppMode::ReportStudio {
+                let text = this.state.report_studio.draft_text.clone();
+                this.sync_report_editor_value(text, window, cx);
+                this.load_selected_report_student_data(cx);
+            }
             cx.notify();
         }));
 

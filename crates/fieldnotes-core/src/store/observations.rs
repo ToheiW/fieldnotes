@@ -7,11 +7,12 @@ use crate::error::CoreError;
 use crate::store::Store;
 use crate::types::{
     ClassId, CreateObservation, DomainTag, DomainTagId, Observation, ObservationFilter,
-    ObservationId, Student, StudentId, UpdateObservation, normalize_date_or_timestamp,
+    ObservationId, Student, StudentId, UpdateObservation, YearMonth, normalize_date_or_timestamp,
     normalize_utc_rfc3339, now_utc_rfc3339,
 };
 
 const DEFAULT_TAG_COLOR: &str = "stone";
+const PRIOR_ROLLOVER_TAIL_DAYS: u8 = 7;
 
 impl Store {
     pub fn create_observation(
@@ -44,7 +45,7 @@ impl Store {
                 id: id.get(),
             })?;
 
-        self.hydrate_observation(row)
+        self.hydrate_observation(row, None, None)
     }
 
     pub fn update_observation(
@@ -164,13 +165,80 @@ impl Store {
         if let Some(month) = filter.month {
             let start = format!("{month}-01T00:00:00Z");
             let end_exclusive = format!("{}-01T00:00:00Z", month.next());
-            bound.push(SqlValue::Text(start));
+            bound.push(SqlValue::Text(start.clone()));
             let start_idx = bound.len();
             bound.push(SqlValue::Text(end_exclusive));
             let end_idx = bound.len();
-            sql.push_str(&format!(
-                " AND o.observed_at >= ?{start_idx} AND o.observed_at < ?{end_idx}"
-            ));
+
+            if filter.include_prior_unused {
+                let prev_month = month.prev();
+                let prev_start = format!("{prev_month}-01T00:00:00Z");
+                let prev_month_str = prev_month.to_string();
+                let tail_start = prev_month.tail_window_start_utc(PRIOR_ROLLOVER_TAIL_DAYS);
+                let month_str = month.to_string();
+
+                bound.push(SqlValue::Text(prev_start));
+                let prev_start_idx = bound.len();
+                bound.push(SqlValue::Text(prev_month_str));
+                let prev_month_idx = bound.len();
+                bound.push(SqlValue::Text(tail_start));
+                let tail_start_idx = bound.len();
+                bound.push(SqlValue::Text(month_str));
+                let month_str_idx = bound.len();
+
+                let student_guard = if let Some(sid) = filter.student_id {
+                    bound.push(SqlValue::Integer(sid.get()));
+                    format!(" AND os.student_id = ?{}", bound.len())
+                } else {
+                    String::new()
+                };
+
+                sql.push_str(&format!(
+                    " AND (
+                        (o.observed_at >= ?{start_idx} AND o.observed_at < ?{end_idx})
+                        OR (
+                            o.observed_at >= ?{prev_start_idx}
+                            AND o.observed_at < ?{start_idx}
+                            AND EXISTS (
+                                SELECT 1
+                                FROM observation_students os
+                                LEFT JOIN reports r_prev
+                                    ON r_prev.student_id = os.student_id
+                                   AND r_prev.month = ?{prev_month_idx}
+                                WHERE os.observation_id = o.id
+                                  {student_guard}
+                                  AND NOT EXISTS (
+                                      SELECT 1
+                                      FROM report_observations ro_prev
+                                      INNER JOIN reports rp ON rp.id = ro_prev.report_id
+                                      WHERE ro_prev.observation_id = o.id
+                                        AND rp.student_id = os.student_id
+                                        AND rp.month = ?{prev_month_idx}
+                                  )
+                                  AND (
+                                      CASE
+                                          WHEN r_prev.status = 'done' AND r_prev.updated_at < ?{start_idx}
+                                              THEN o.observed_at > r_prev.updated_at
+                                          ELSE o.observed_at >= ?{tail_start_idx}
+                                      END
+                                      OR EXISTS (
+                                          SELECT 1
+                                          FROM report_observations ro_cur
+                                          INNER JOIN reports rc ON rc.id = ro_cur.report_id
+                                          WHERE ro_cur.observation_id = o.id
+                                            AND rc.student_id = os.student_id
+                                            AND rc.month = ?{month_str_idx}
+                                      )
+                                  )
+                            )
+                        )
+                    )"
+                ));
+            } else {
+                sql.push_str(&format!(
+                    " AND o.observed_at >= ?{start_idx} AND o.observed_at < ?{end_idx}"
+                ));
+            }
         }
 
         if let Some(since) = filter.since.as_deref()
@@ -247,7 +315,10 @@ impl Store {
 
         let mut observations = Vec::with_capacity(bases.len());
         for base in bases {
-            observations.push(self.hydrate_observation(base)?);
+            let hydrated = self.hydrate_observation(base, filter.student_id, filter.month)?;
+            if filter.include_used || !hydrated.used_in_report {
+                observations.push(hydrated);
+            }
         }
         Ok(observations)
     }
@@ -269,7 +340,12 @@ impl Store {
         })
     }
 
-    fn hydrate_observation(&self, mut obs: Observation) -> Result<Observation, CoreError> {
+    fn hydrate_observation(
+        &self,
+        mut obs: Observation,
+        student_scope: Option<StudentId>,
+        month_scope: Option<YearMonth>,
+    ) -> Result<Observation, CoreError> {
         let mut student_stmt = self.conn.prepare(
             "SELECT s.id, s.class_id, s.full_name, s.short_name, s.nickname,
                     s.pronouns, s.avatar_color, s.active, s.created_at, s.updated_at
@@ -313,6 +389,41 @@ impl Store {
         for row in tag_rows {
             obs.domain_tags.push(row?);
         }
+
+        if let Some(month) = month_scope {
+            let month_str = month.to_string();
+            let mut used_stmt = self.conn.prepare(
+                "SELECT DISTINCT r.student_id
+                 FROM report_observations ro
+                 INNER JOIN reports r ON r.id = ro.report_id
+                 WHERE ro.observation_id = ?1 AND r.month = ?2
+                 ORDER BY r.student_id ASC",
+            )?;
+            let used_rows = used_stmt.query_map(params![obs.id.get(), month_str], |row| {
+                Ok(StudentId::new(row.get(0)?))
+            })?;
+            for row in used_rows {
+                obs.used_by_student_ids.push(row?);
+            }
+        } else {
+            let mut used_stmt = self.conn.prepare(
+                "SELECT DISTINCT r.student_id
+                 FROM report_observations ro
+                 INNER JOIN reports r ON r.id = ro.report_id
+                 WHERE ro.observation_id = ?1
+                 ORDER BY r.student_id ASC",
+            )?;
+            let used_rows = used_stmt
+                .query_map(params![obs.id.get()], |row| Ok(StudentId::new(row.get(0)?)))?;
+            for row in used_rows {
+                obs.used_by_student_ids.push(row?);
+            }
+        }
+
+        obs.used_in_report = match student_scope {
+            Some(sid) => obs.used_by_student_ids.contains(&sid),
+            None => !obs.used_by_student_ids.is_empty(),
+        };
 
         Ok(obs)
     }
@@ -372,6 +483,8 @@ fn map_observation_base(row: &rusqlite::Row<'_>) -> rusqlite::Result<Observation
         updated_at: row.get(9)?,
         students: Vec::new(),
         domain_tags: Vec::new(),
+        used_in_report: false,
+        used_by_student_ids: Vec::new(),
     })
 }
 

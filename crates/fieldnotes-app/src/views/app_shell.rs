@@ -22,7 +22,7 @@ actions!(fieldnotes, [OpenQuickCapture, FocusSearch, CloseOverlay]);
 pub struct AppShell {
     pub state: AppState,
     pub local_offset: UtcOffset,
-    db: DbActor,
+    pub(crate) db: DbActor,
     focus_handle: FocusHandle,
     pub search_input: Entity<InputState>,
     pub class_name_input: Entity<InputState>,
@@ -43,6 +43,10 @@ pub struct AppShell {
     pub triage_text_input: Entity<InputState>,
     pub triage_context_input: Entity<InputState>,
     pub triage_custom_date_input: Entity<InputState>,
+    pub report_studio_search_input: Entity<InputState>,
+    pub report_editor_input: Entity<TextareaState>,
+    pub(crate) syncing_report_editor: bool,
+    pub(crate) report_autosave_generation: u64,
 }
 
 impl AppShell {
@@ -95,6 +99,13 @@ impl AppShell {
             cx.new(|cx| InputState::new(window, cx).placeholder("Context / location (optional)"));
         let triage_custom_date_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD"));
+        let report_studio_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter students…"));
+        let report_editor_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Write or refine this Student's monthly narrative Report…")
+                .auto_grow(10, 28)
+        });
 
         cx.subscribe(
             &quick_capture_text_input,
@@ -109,6 +120,23 @@ impl AppShell {
         cx.subscribe(&search_input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.on_search_query_changed(cx);
+            }
+        })
+        .detach();
+
+        cx.subscribe(
+            &report_studio_search_input,
+            |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.on_report_studio_search_changed(cx);
+                }
+            },
+        )
+        .detach();
+
+        cx.subscribe(&report_editor_input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.on_report_editor_changed(cx);
             }
         })
         .detach();
@@ -137,6 +165,10 @@ impl AppShell {
             triage_text_input,
             triage_context_input,
             triage_custom_date_input,
+            report_studio_search_input,
+            report_editor_input,
+            syncing_report_editor: false,
+            report_autosave_generation: 0,
         };
         shell.reload_workspace(None, cx);
         shell
@@ -812,6 +844,9 @@ impl AppShell {
                             this.state.apply_snapshot(snapshot);
                             if this.state.search.is_active() {
                                 this.refresh_search(cx);
+                            }
+                            if this.state.report_studio.selected_student_id.is_some() {
+                                this.load_selected_report_student_data(cx);
                             }
                         }
                         Err(err) => this.state.set_error(err.to_string()),

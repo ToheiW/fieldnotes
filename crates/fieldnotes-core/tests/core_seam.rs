@@ -1179,3 +1179,410 @@ fn inbox_item_capture_listing_resolution_and_atomic_multi_observation_triage() {
         Err(CoreError::Validation(_))
     ));
 }
+
+#[test]
+fn monthly_reports_isolate_used_per_student_and_enforce_overwrite_guards() {
+    use fieldnotes_core::{CreateObservation, ReportStatus, SaveReportDraft};
+
+    let mut store = Store::open_in_memory().unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let lucas = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Lucas Park".to_owned(),
+            short_name: "Lucas".to_owned(),
+            nickname: None,
+            pronouns: "he/him".to_owned(),
+            avatar_color: "sky".to_owned(),
+        })
+        .unwrap();
+    let mia = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Mia Lin".to_owned(),
+            short_name: "Mia".to_owned(),
+            nickname: None,
+            pronouns: "she/her".to_owned(),
+            avatar_color: "lavender".to_owned(),
+        })
+        .unwrap();
+
+    let shared_obs = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Built a block bridge together.".to_owned(),
+            student_ids: vec![lucas.id, mia.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: Some("Block Corner".to_owned()),
+            observed_at: Some("2026-04-12T09:00:00Z".to_owned()),
+            tags: vec!["Social".to_owned()],
+        })
+        .unwrap();
+
+    let march = YearMonth::new(2026, 3).unwrap();
+    let april = YearMonth::new(2026, 4).unwrap();
+
+    // No report exists initially.
+    assert!(store.get_report(lucas.id, april).unwrap().is_none());
+    assert!(
+        store
+            .get_previous_report(lucas.id, april)
+            .unwrap()
+            .is_none()
+    );
+
+    // MCP save_report_draft creates a draft (never Done) and marks shared_obs used for Lucas only.
+    let lucas_draft = store
+        .save_report_draft(&SaveReportDraft {
+            student_id: lucas.id,
+            month: april,
+            draft_text: "Lucas collaborated warmly in the block corner.".to_owned(),
+            used_observation_ids: vec![shared_obs.id],
+            force: false,
+        })
+        .unwrap();
+    assert_eq!(lucas_draft.status, ReportStatus::Draft);
+    assert!(!lucas_draft.teacher_edited);
+    assert_eq!(lucas_draft.used_observation_ids, vec![shared_obs.id]);
+
+    // Unedited MCP draft can be overwritten without force.
+    let lucas_redraft = store
+        .save_report_draft(&SaveReportDraft {
+            student_id: lucas.id,
+            month: april,
+            draft_text: "Lucas showed strong teamwork building a block bridge.".to_owned(),
+            used_observation_ids: vec![shared_obs.id],
+            force: false,
+        })
+        .unwrap();
+    assert_eq!(lucas_redraft.id, lucas_draft.id);
+    assert_eq!(
+        lucas_redraft.draft_text,
+        "Lucas showed strong teamwork building a block bridge."
+    );
+
+    // Mia's report has not used shared_obs even though Lucas did.
+    let mia_report = store.get_report(mia.id, april).unwrap();
+    assert!(mia_report.is_none());
+
+    // Teacher edits Lucas's draft -> teacher_edited = true.
+    let teacher_edit = store
+        .save_teacher_report_draft(
+            lucas.id,
+            april,
+            "Lucas enthusiastically collaborated with Mia on a tall block bridge.",
+        )
+        .unwrap();
+    assert_eq!(teacher_edit.status, ReportStatus::Draft);
+    assert!(teacher_edit.teacher_edited);
+
+    // MCP save_report_draft without force is rejected on teacher_edited draft.
+    let conflict = store.save_report_draft(&SaveReportDraft {
+        student_id: lucas.id,
+        month: april,
+        draft_text: "Overwrite attempt".to_owned(),
+        used_observation_ids: vec![],
+        force: false,
+    });
+    assert!(matches!(
+        conflict,
+        Err(CoreError::ReportOverwriteConflict {
+            status: ReportStatus::Draft,
+            teacher_edited: true,
+            ..
+        })
+    ));
+
+    // With force: true, MCP save_report_draft succeeds and resets teacher_edited = false.
+    let forced = store
+        .save_report_draft(&SaveReportDraft {
+            student_id: lucas.id,
+            month: april,
+            draft_text: "Forced MCP draft.".to_owned(),
+            used_observation_ids: vec![shared_obs.id],
+            force: true,
+        })
+        .unwrap();
+    assert_eq!(forced.status, ReportStatus::Draft);
+    assert!(!forced.teacher_edited);
+    assert_eq!(forced.draft_text, "Forced MCP draft.");
+
+    // Only explicit teacher action marks a report Done.
+    let done_report = store
+        .set_report_status(lucas.id, april, ReportStatus::Done)
+        .unwrap();
+    assert_eq!(done_report.status, ReportStatus::Done);
+
+    // MCP save_report_draft without force is rejected on Done report.
+    let done_conflict = store.save_report_draft(&SaveReportDraft {
+        student_id: lucas.id,
+        month: april,
+        draft_text: "Should fail on Done".to_owned(),
+        used_observation_ids: vec![],
+        force: false,
+    });
+    assert!(matches!(
+        done_conflict,
+        Err(CoreError::ReportOverwriteConflict {
+            status: ReportStatus::Done,
+            ..
+        })
+    ));
+
+    // With force: true, MCP save_report_draft overwrites Done back to Draft (never sets Done).
+    let forced_over_done = store
+        .save_report_draft(&SaveReportDraft {
+            student_id: lucas.id,
+            month: april,
+            draft_text: "Forced over done.".to_owned(),
+            used_observation_ids: vec![shared_obs.id],
+            force: true,
+        })
+        .unwrap();
+    assert_eq!(forced_over_done.status, ReportStatus::Draft);
+
+    // Explicit teacher reopen and toggle_observation_used work per student.
+    let mia_toggled = store
+        .toggle_observation_used(mia.id, april, shared_obs.id, true)
+        .unwrap();
+    assert_eq!(mia_toggled.used_observation_ids, vec![shared_obs.id]);
+    let mia_untoggled = store
+        .toggle_observation_used(mia.id, april, shared_obs.id, false)
+        .unwrap();
+    assert!(mia_untoggled.used_observation_ids.is_empty());
+    // Lucas still has shared_obs marked used!
+    assert_eq!(
+        store
+            .get_report(lucas.id, april)
+            .unwrap()
+            .unwrap()
+            .used_observation_ids,
+        vec![shared_obs.id]
+    );
+
+    // Previous report lookup returns March when querying April.
+    store
+        .save_teacher_report_draft(lucas.id, march, "March summary for Lucas.")
+        .unwrap();
+    store
+        .set_report_status(lucas.id, march, ReportStatus::Done)
+        .unwrap();
+    let prev = store.get_previous_report(lucas.id, april).unwrap().unwrap();
+    assert_eq!(prev.month, march);
+    assert_eq!(prev.status, ReportStatus::Done);
+    assert_eq!(prev.draft_text, "March summary for Lucas.");
+}
+
+#[test]
+fn late_month_rollover_used_filtering_annotations_and_students_with_coverage() {
+    use fieldnotes_core::{
+        CoverageStatus, CreateObservation, ObservationFilter, ReportStatus, SaveReportDraft,
+    };
+
+    let mut store = Store::open_in_memory().unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let lucas = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Lucas Park".to_owned(),
+            short_name: "Lucas".to_owned(),
+            nickname: None,
+            pronouns: "he/him".to_owned(),
+            avatar_color: "sky".to_owned(),
+        })
+        .unwrap();
+    let mia = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Mia Lin".to_owned(),
+            short_name: "Mia".to_owned(),
+            nickname: None,
+            pronouns: "she/her".to_owned(),
+            avatar_color: "lavender".to_owned(),
+        })
+        .unwrap();
+
+    let march = YearMonth::new(2026, 3).unwrap();
+    let april = YearMonth::new(2026, 4).unwrap();
+
+    // Early March observation (outside tail window)
+    let early_march = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Early March painting.".to_owned(),
+            student_ids: vec![lucas.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-03-08T10:00:00Z".to_owned()),
+            tags: vec![],
+        })
+        .unwrap();
+
+    // Late March observation used in Lucas's March report, NOT used in Mia's March report
+    let late_march_shared = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Shared late March garden discovery.".to_owned(),
+            student_ids: vec![lucas.id, mia.id],
+            is_quote: true,
+            is_milestone: false,
+            starred: false,
+            context_text: Some("Garden".to_owned()),
+            observed_at: Some("2026-03-29T10:00:00Z".to_owned()),
+            tags: vec!["Inquiry".to_owned()],
+        })
+        .unwrap();
+
+    // Late March observation unused by Lucas
+    let late_march_unused = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Late March shoe tying breakthrough.".to_owned(),
+            student_ids: vec![lucas.id],
+            is_quote: false,
+            is_milestone: true,
+            starred: true,
+            context_text: None,
+            observed_at: Some("2026-03-30T14:00:00Z".to_owned()),
+            tags: vec!["Self-Help".to_owned()],
+        })
+        .unwrap();
+
+    // April shared observation
+    let april_shared = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "April block tower teamwork.".to_owned(),
+            student_ids: vec![lucas.id, mia.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-06T11:00:00Z".to_owned()),
+            tags: vec!["Social".to_owned()],
+        })
+        .unwrap();
+
+    // Lucas's March report used early_march and late_march_shared, then marked Done.
+    store
+        .save_report_draft(&SaveReportDraft {
+            student_id: lucas.id,
+            month: march,
+            draft_text: "March report.".to_owned(),
+            used_observation_ids: vec![early_march.id, late_march_shared.id],
+            force: false,
+        })
+        .unwrap();
+    store
+        .set_report_status(lucas.id, march, ReportStatus::Done)
+        .unwrap();
+
+    // Query April for Lucas with include_prior_unused = true:
+    // Should include april_shared AND late_march_unused, but NOT early_march or late_march_shared.
+    let lucas_april = store
+        .list_observations(&ObservationFilter {
+            class_id: n2.id,
+            student_id: Some(lucas.id),
+            month: Some(april),
+            include_prior_unused: true,
+            include_used: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let lucas_ids: Vec<_> = lucas_april.iter().map(|o| o.id).collect();
+    assert_eq!(lucas_ids, vec![april_shared.id, late_march_unused.id]);
+    assert!(lucas_april.iter().all(|o| !o.used_in_report));
+
+    // Query April for Mia with include_prior_unused = true:
+    // late_march_shared WAS NOT used in Mia's March report, so it rolls over for Mia!
+    let mia_april = store
+        .list_observations(&ObservationFilter {
+            class_id: n2.id,
+            student_id: Some(mia.id),
+            month: Some(april),
+            include_prior_unused: true,
+            include_used: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let mia_ids: Vec<_> = mia_april.iter().map(|o| o.id).collect();
+    assert_eq!(mia_ids, vec![april_shared.id, late_march_shared.id]);
+
+    // Attach late_march_unused and april_shared to Lucas's April report.
+    store
+        .save_report_draft(&SaveReportDraft {
+            student_id: lucas.id,
+            month: april,
+            draft_text: "April report with late-March rollover.".to_owned(),
+            used_observation_ids: vec![april_shared.id, late_march_unused.id],
+            force: false,
+        })
+        .unwrap();
+
+    // Per-Student used_in_report annotation: true for Lucas, false for Mia on april_shared.
+    let lucas_with_used = store
+        .list_observations(&ObservationFilter {
+            class_id: n2.id,
+            student_id: Some(lucas.id),
+            month: Some(april),
+            include_prior_unused: true,
+            include_used: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(lucas_with_used.len(), 2);
+    assert!(lucas_with_used.iter().all(|o| o.used_in_report));
+
+    let lucas_unused_only = store
+        .list_observations(&ObservationFilter {
+            class_id: n2.id,
+            student_id: Some(lucas.id),
+            month: Some(april),
+            include_prior_unused: true,
+            include_used: false,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(lucas_unused_only.is_empty());
+
+    let mia_unused_only = store
+        .list_observations(&ObservationFilter {
+            class_id: n2.id,
+            student_id: Some(mia.id),
+            month: Some(april),
+            include_prior_unused: true,
+            include_used: false,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(mia_unused_only.len(), 2);
+    assert!(mia_unused_only.iter().all(|o| !o.used_in_report));
+
+    // list_students_with_coverage combines Coverage Radar + Report status.
+    let coverage = store.list_students_with_coverage(n2.id, april).unwrap();
+    assert_eq!(coverage.len(), 2);
+    let lucas_cov = coverage.iter().find(|c| c.student.id == lucas.id).unwrap();
+    let mia_cov = coverage.iter().find(|c| c.student.id == mia.id).unwrap();
+    assert_eq!(lucas_cov.observation_count, 1);
+    assert_eq!(lucas_cov.coverage_status, CoverageStatus::Low);
+    assert_eq!(lucas_cov.report_status, ReportStatus::Draft);
+    assert!(!lucas_cov.teacher_edited);
+    assert_eq!(mia_cov.observation_count, 1);
+    assert_eq!(mia_cov.coverage_status, CoverageStatus::Low);
+    assert_eq!(mia_cov.report_status, ReportStatus::Todo);
+    assert!(mia_cov.report_id.is_none());
+}
