@@ -1,0 +1,112 @@
+use std::path::PathBuf;
+use std::thread;
+
+use fieldnotes_core::{ClassId, CoreError, Store};
+
+use crate::state::WorkspaceSnapshot;
+
+type DbJob = Box<dyn FnOnce(&mut Store) + Send + 'static>;
+
+/// Handle to the dedicated SQLite actor thread. Every DB call runs off GPUI's
+/// render thread and returns results via a bounded `flume` channel.
+#[derive(Clone)]
+pub struct DbActor {
+    tx: flume::Sender<DbJob>,
+}
+
+impl DbActor {
+    pub fn spawn_default() -> Result<Self, CoreError> {
+        let path = fieldnotes_core::resolve_db_path()?;
+        Self::spawn_path(path)
+    }
+
+    pub fn spawn_path(path: PathBuf) -> Result<Self, CoreError> {
+        Self::spawn_with(move || Store::open_path(&path))
+    }
+
+    pub fn spawn_in_memory() -> Result<Self, CoreError> {
+        Self::spawn_with(Store::open_in_memory)
+    }
+
+    fn spawn_with<F>(open_fn: F) -> Result<Self, CoreError>
+    where
+        F: FnOnce() -> Result<Store, CoreError> + Send + 'static,
+    {
+        let (tx, rx) = flume::unbounded::<DbJob>();
+        let (init_tx, init_rx) = flume::bounded::<Result<(), CoreError>>(1);
+
+        thread::Builder::new()
+            .name("fieldnotes-db-actor".to_owned())
+            .spawn(move || {
+                let mut store = match open_fn() {
+                    Ok(store) => {
+                        let _ = init_tx.send(Ok(()));
+                        store
+                    }
+                    Err(err) => {
+                        let _ = init_tx.send(Err(err));
+                        return;
+                    }
+                };
+
+                while let Ok(job) = rx.recv() {
+                    job(&mut store);
+                }
+            })?;
+
+        match init_rx.recv() {
+            Ok(Ok(())) => Ok(Self { tx }),
+            Ok(Err(err)) => Err(err),
+            Err(_) => Err(CoreError::Validation(
+                "database actor thread terminated during startup".to_owned(),
+            )),
+        }
+    }
+
+    pub fn execute<T, F>(&self, op: F) -> flume::Receiver<Result<T, CoreError>>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Store) -> Result<T, CoreError> + Send + 'static,
+    {
+        let (reply_tx, reply_rx) = flume::bounded(1);
+        let send_res = self.tx.send(Box::new(move |store| {
+            let outcome = op(store);
+            let _ = reply_tx.send(outcome);
+        }));
+        if send_res.is_err() {
+            let (err_tx, err_rx) = flume::bounded(1);
+            let _ = err_tx.send(Err(CoreError::Validation(
+                "database actor thread is no longer running".to_owned(),
+            )));
+            return err_rx;
+        }
+        reply_rx
+    }
+}
+
+/// Loads all workspace state for the active Class (falling back to the first active
+/// Class if `preferred_class_id` is absent or archived).
+pub fn load_workspace_snapshot(
+    store: &Store,
+    preferred_class_id: Option<ClassId>,
+) -> Result<WorkspaceSnapshot, CoreError> {
+    let classes = store.list_classes(true)?;
+    let active_class_id = preferred_class_id
+        .filter(|id| classes.iter().any(|c| c.id == *id && !c.archived))
+        .or_else(|| classes.iter().find(|c| !c.archived).map(|c| c.id));
+
+    let students = match active_class_id {
+        Some(class_id) => store.list_students(class_id, true)?,
+        None => Vec::new(),
+    };
+    let domain_tags = store.list_domain_tags()?;
+    let settings = store.get_settings()?;
+
+    Ok(WorkspaceSnapshot {
+        classes,
+        active_class_id,
+        students,
+        domain_tags,
+        settings,
+    })
+}

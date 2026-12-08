@@ -1,0 +1,14 @@
+[package]
+name = "fieldnotes-app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+fieldnotes-core = { path = "../fieldnotes-core" }
+flume.workspace = true
+gpui-kit.workspace = true
+time.workspace = true
+
+[lints]
+workspace = true

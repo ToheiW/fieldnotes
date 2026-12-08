@@ -1,0 +1,13 @@
+[package]
+name = "fieldnotes-mcp"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+fieldnotes-core = { path = "../fieldnotes-core" }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
