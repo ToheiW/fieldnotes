@@ -1,5 +1,15 @@
+pub mod daily_log;
+pub mod quick_capture;
+
 use fieldnotes_core::{
-    AppSettings, Class, ClassId, DomainTag, DomainTagId, Student, StudentId, YearMonth,
+    AppSettings, Class, ClassId, DomainTag, DomainTagId, Observation, Student, StudentId, YearMonth,
+};
+
+pub use daily_log::{
+    DailyLogDateGroup, ObservationEditState, format_local_time_label, group_observations_by_date,
+};
+pub use quick_capture::{
+    AutocompleteSuggestions, QuickCaptureDateChoice, QuickCaptureState, autocomplete_candidates,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +33,7 @@ pub struct WorkspaceSnapshot {
     pub students: Vec<Student>,
     pub domain_tags: Vec<DomainTag>,
     pub settings: AppSettings,
+    pub observations: Vec<Observation>,
 }
 
 #[derive(Debug, Clone)]
@@ -34,10 +45,13 @@ pub struct AppState {
     pub students: Vec<Student>,
     pub domain_tags: Vec<DomainTag>,
     pub settings: AppSettings,
+    pub observations: Vec<Observation>,
     pub settings_open: bool,
     pub settings_tab: SettingsTab,
     pub editing_student_id: Option<StudentId>,
     pub editing_tag_id: Option<DomainTagId>,
+    pub quick_capture: QuickCaptureState,
+    pub editing_observation: Option<ObservationEditState>,
     pub status_error: Option<String>,
 }
 
@@ -54,10 +68,13 @@ impl AppState {
             settings: AppSettings {
                 coverage_radar_target: 3,
             },
+            observations: Vec::new(),
             settings_open: false,
             settings_tab: SettingsTab::Classes,
             editing_student_id: None,
             editing_tag_id: None,
+            quick_capture: QuickCaptureState::default(),
+            editing_observation: None,
             status_error: None,
         }
     }
@@ -68,6 +85,7 @@ impl AppState {
         self.students = snapshot.students;
         self.domain_tags = snapshot.domain_tags;
         self.settings = snapshot.settings;
+        self.observations = snapshot.observations;
         self.status_error = None;
     }
 
@@ -78,19 +96,23 @@ impl AppState {
     pub fn select_class(&mut self, class_id: ClassId) {
         self.active_class_id = Some(class_id);
         self.editing_student_id = None;
+        self.editing_observation = None;
     }
 
     pub fn prev_month(&mut self) {
         self.active_month = self.active_month.prev();
+        self.editing_observation = None;
     }
 
     pub fn next_month(&mut self) {
         self.active_month = self.active_month.next();
+        self.editing_observation = None;
     }
 
     pub fn open_settings(&mut self, tab: SettingsTab) {
         self.settings_open = true;
         self.settings_tab = tab;
+        self.quick_capture.close();
         self.status_error = None;
     }
 
@@ -105,6 +127,23 @@ impl AppState {
         self.editing_student_id = None;
         self.editing_tag_id = None;
         self.status_error = None;
+    }
+
+    pub fn open_quick_capture(&mut self) {
+        self.settings_open = false;
+        self.quick_capture.open();
+    }
+
+    pub fn close_quick_capture(&mut self) {
+        self.quick_capture.close();
+    }
+
+    pub fn begin_edit_observation(&mut self, obs: &Observation) {
+        self.editing_observation = Some(ObservationEditState::from_observation(obs));
+    }
+
+    pub fn cancel_edit_observation(&mut self) {
+        self.editing_observation = None;
     }
 
     pub fn set_error(&mut self, message: impl Into<String>) {

@@ -1,5 +1,6 @@
 mod classes;
 mod domain_tags;
+mod observations;
 mod settings;
 mod students;
 

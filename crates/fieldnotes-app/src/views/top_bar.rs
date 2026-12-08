@@ -66,8 +66,7 @@ pub fn render_top_bar(shell: &AppShell, cx: &mut Context<AppShell>) -> impl Into
                                 .xsmall()
                                 .icon(Icon::new(IconName::ChevronLeft).xsmall())
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.prev_month();
-                                    cx.notify();
+                                    this.prev_month(cx);
                                 })),
                         )
                         .child(
@@ -84,8 +83,7 @@ pub fn render_top_bar(shell: &AppShell, cx: &mut Context<AppShell>) -> impl Into
                                 .xsmall()
                                 .icon(Icon::new(IconName::ChevronRight).xsmall())
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.next_month();
-                                    cx.notify();
+                                    this.next_month(cx);
                                 })),
                         ),
                 ),
@@ -115,17 +113,29 @@ pub fn render_top_bar(shell: &AppShell, cx: &mut Context<AppShell>) -> impl Into
                 )),
         )
         .child(
-            // Right: Settings / Roster trigger (strictly no cloud-sync or profile chrome)
-            h_flex().gap(Spacing::SM).items_center().child(
-                Button::new("open-settings-btn")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(IconName::Settings).small())
-                    .label("Settings")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_settings(SettingsTab::Classes, window, cx);
-                    })),
-            ),
+            // Right: + Quick Note (⌘K) and Settings / Roster trigger
+            h_flex()
+                .gap(Spacing::SM)
+                .items_center()
+                .child(
+                    Button::new("quick-note-btn")
+                        .primary()
+                        .small()
+                        .label("+ Quick Note  ⌘K")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_quick_capture_modal(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("open-settings-btn")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::Settings).small())
+                        .label("Settings")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_settings(SettingsTab::Classes, window, cx);
+                        })),
+                ),
         )
 }
 

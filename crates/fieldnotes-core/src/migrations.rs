@@ -9,11 +9,18 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "0001_initial",
-    sql: include_str!("../migrations/0001_initial.sql"),
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "0001_initial",
+        sql: include_str!("../migrations/0001_initial.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "0002_observations",
+        sql: include_str!("../migrations/0002_observations.sql"),
+    },
+];
 
 pub fn apply_migrations(conn: &mut Connection) -> Result<(), CoreError> {
     // Use BEGIN IMMEDIATE so concurrent openers (app + MCP) queue on busy_timeout

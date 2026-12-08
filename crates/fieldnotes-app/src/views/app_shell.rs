@@ -1,22 +1,29 @@
 use fieldnotes_core::{
-    ClassId, CreateClass, CreateStudent, DomainTag, DomainTagId, Student, StudentId, UpdateStudent,
-    YearMonth,
+    ClassId, CreateClass, CreateStudent, DomainTag, DomainTagId, Observation, ObservationId,
+    Student, StudentId, UpdateObservation, UpdateStudent, YearMonth, apply_student_completion,
+    apply_tag_completion,
 };
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use time::{OffsetDateTime, UtcOffset};
 
 use crate::db_actor::{DbActor, load_workspace_snapshot};
 use crate::state::{AppState, SettingsTab};
 use crate::theme::Palette;
+use crate::views::quick_capture::render_quick_capture_modal;
 use crate::views::settings_sheet::render_settings_sheet;
 use crate::views::top_bar::render_top_bar;
 use crate::views::workspace::render_workspace;
 
+actions!(fieldnotes, [OpenQuickCapture, CloseOverlay]);
+
 pub struct AppShell {
     pub state: AppState,
+    pub local_offset: UtcOffset,
     db: DbActor,
+    focus_handle: FocusHandle,
     pub class_name_input: Entity<InputState>,
     pub class_year_input: Entity<InputState>,
     pub student_full_name_input: Entity<InputState>,
@@ -26,15 +33,22 @@ pub struct AppShell {
     pub student_avatar_color: String,
     pub tag_name_input: Entity<InputState>,
     pub tag_color_token: String,
+    pub quick_capture_text_input: Entity<InputState>,
+    pub quick_capture_context_input: Entity<InputState>,
+    pub quick_capture_custom_date_input: Entity<InputState>,
+    pub edit_obs_text_input: Entity<InputState>,
+    pub edit_obs_context_input: Entity<InputState>,
 }
 
 impl AppShell {
     pub fn new(
         db: DbActor,
         initial_month: YearMonth,
+        local_offset: UtcOffset,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let focus_handle = cx.focus_handle();
         let class_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Class (e.g. N2)"));
         let class_year_input = cx.new(|cx| InputState::new(window, cx).placeholder("2026-27"));
@@ -48,10 +62,35 @@ impl AppShell {
             cx.new(|cx| InputState::new(window, cx).placeholder("Pronouns (e.g. she/her)"));
         let tag_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Domain Tag name"));
+        let quick_capture_text_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("@Mia & @\"Leo C.\" built a tall block bridge #Social")
+        });
+        let quick_capture_context_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("e.g. Block Corner, Garden walk, Circle time")
+        });
+        let quick_capture_custom_date_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD"));
+        let edit_obs_text_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Observation text"));
+        let edit_obs_context_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Context / location (optional)"));
+
+        cx.subscribe(
+            &quick_capture_text_input,
+            |_this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
 
         let shell = Self {
             state: AppState::new(initial_month),
+            local_offset,
             db,
+            focus_handle,
             class_name_input,
             class_year_input,
             student_full_name_input,
@@ -61,6 +100,11 @@ impl AppShell {
             student_avatar_color: "sage".to_owned(),
             tag_name_input,
             tag_color_token: "sage".to_owned(),
+            quick_capture_text_input,
+            quick_capture_context_input,
+            quick_capture_custom_date_input,
+            edit_obs_text_input,
+            edit_obs_context_input,
         };
         shell.reload_workspace(None, cx);
         shell
@@ -68,21 +112,218 @@ impl AppShell {
 
     pub fn reload_workspace(&self, preferred_class_id: Option<ClassId>, cx: &mut Context<Self>) {
         let target_class = preferred_class_id.or(self.state.active_class_id);
+        let month = self.state.active_month;
         let reply_rx = self
             .db
-            .execute(move |store| load_workspace_snapshot(store, target_class));
-        cx.spawn(async move |weak, cx| {
-            if let Ok(result) = reply_rx.recv_async().await {
-                let _ = weak.update(cx, |this, cx| {
-                    match result {
-                        Ok(snapshot) => this.state.apply_snapshot(snapshot),
-                        Err(err) => this.state.set_error(err.to_string()),
-                    }
-                    cx.notify();
-                });
+            .execute(move |store| load_workspace_snapshot(store, target_class, month));
+        self.apply_snapshot_reply(reply_rx, cx);
+    }
+
+    pub fn prev_month(&mut self, cx: &mut Context<Self>) {
+        self.state.prev_month();
+        self.reload_workspace(self.state.active_class_id, cx);
+        cx.notify();
+    }
+
+    pub fn next_month(&mut self, cx: &mut Context<Self>) {
+        self.state.next_month();
+        self.reload_workspace(self.state.active_class_id, cx);
+        cx.notify();
+    }
+
+    pub fn open_quick_capture_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.open_quick_capture();
+        self.quick_capture_text_input
+            .update(cx, |i, cx| i.set_value("", window, cx));
+        self.quick_capture_context_input
+            .update(cx, |i, cx| i.set_value("", window, cx));
+        let today_iso = OffsetDateTime::now_utc()
+            .to_offset(self.local_offset)
+            .date()
+            .to_string();
+        self.quick_capture_custom_date_input
+            .update(cx, |i, cx| i.set_value(today_iso, window, cx));
+        cx.notify();
+    }
+
+    pub fn apply_quick_capture_student_autocomplete(
+        &mut self,
+        student: &Student,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.quick_capture_text_input.read(cx).value().to_string();
+        let next = apply_student_completion(&current, student);
+        self.quick_capture_text_input
+            .update(cx, |i, cx| i.set_value(next, window, cx));
+        cx.notify();
+    }
+
+    pub fn apply_quick_capture_tag_autocomplete(
+        &mut self,
+        tag_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.quick_capture_text_input.read(cx).value().to_string();
+        let next = apply_tag_completion(&current, tag_name);
+        self.quick_capture_text_input
+            .update(cx, |i, cx| i.set_value(next, window, cx));
+        cx.notify();
+    }
+
+    pub fn submit_quick_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(class_id) = self.state.active_class_id else {
+            self.state
+                .quick_capture
+                .set_error("Create or select an active Class first");
+            cx.notify();
+            return;
+        };
+        let raw_input = self.quick_capture_text_input.read(cx).value().to_string();
+        let context_input = self
+            .quick_capture_context_input
+            .read(cx)
+            .value()
+            .to_string();
+        let custom_date_input = self
+            .quick_capture_custom_date_input
+            .read(cx)
+            .value()
+            .to_string();
+        let now_local = OffsetDateTime::now_utc().to_offset(self.local_offset);
+
+        let payload = match self.state.quick_capture.build_create_observation(
+            class_id,
+            &raw_input,
+            &context_input,
+            &custom_date_input,
+            &self.state.students,
+            now_local,
+        ) {
+            Ok(p) => p,
+            Err(err) => {
+                self.state.quick_capture.set_error(err.to_string());
+                cx.notify();
+                return;
             }
-        })
-        .detach();
+        };
+
+        let month = self.state.active_month;
+        let reply_rx = self.db.execute(move |store| {
+            store.create_observation(&payload)?;
+            load_workspace_snapshot(store, Some(class_id), month)
+        });
+
+        self.state.close_quick_capture();
+        self.quick_capture_text_input
+            .update(cx, |i, cx| i.set_value("", window, cx));
+        self.quick_capture_context_input
+            .update(cx, |i, cx| i.set_value("", window, cx));
+        self.apply_snapshot_reply(reply_rx, cx);
+    }
+
+    pub fn toggle_observation_starred(
+        &mut self,
+        id: ObservationId,
+        starred: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let preferred = self.state.active_class_id;
+        let month = self.state.active_month;
+        let reply_rx = self.db.execute(move |store| {
+            store.set_observation_starred(id, starred)?;
+            load_workspace_snapshot(store, preferred, month)
+        });
+        self.apply_snapshot_reply(reply_rx, cx);
+    }
+
+    pub fn begin_edit_observation(
+        &mut self,
+        obs: &Observation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.begin_edit_observation(obs);
+        self.edit_obs_text_input
+            .update(cx, |i, cx| i.set_value(obs.raw_text.clone(), window, cx));
+        self.edit_obs_context_input.update(cx, |i, cx| {
+            i.set_value(obs.context_text.clone().unwrap_or_default(), window, cx)
+        });
+        cx.notify();
+    }
+
+    pub fn submit_edit_observation(&mut self, cx: &mut Context<Self>) {
+        let Some(edit_state) = self.state.editing_observation.clone() else {
+            return;
+        };
+        let raw_text = self.edit_obs_text_input.read(cx).value().to_string();
+        let raw_ctx = self.edit_obs_context_input.read(cx).value().to_string();
+        let context_text = if raw_ctx.trim().is_empty() {
+            None
+        } else {
+            Some(raw_ctx)
+        };
+        let preferred = self.state.active_class_id;
+        let month = self.state.active_month;
+        let obs_id = edit_state.observation_id;
+        let update = UpdateObservation {
+            raw_text,
+            student_ids: edit_state.student_ids,
+            is_quote: edit_state.is_quote,
+            is_milestone: edit_state.is_milestone,
+            starred: edit_state.starred,
+            context_text,
+            observed_at: Some(edit_state.observed_at),
+            tags: edit_state.tags,
+        };
+
+        let reply_rx = self.db.execute(move |store| {
+            store.update_observation(obs_id, &update)?;
+            load_workspace_snapshot(store, preferred, month)
+        });
+        self.state.cancel_edit_observation();
+        self.apply_snapshot_reply(reply_rx, cx);
+    }
+
+    pub fn delete_observation(&mut self, id: ObservationId, cx: &mut Context<Self>) {
+        let preferred = self.state.active_class_id;
+        let month = self.state.active_month;
+        let reply_rx = self.db.execute(move |store| {
+            store.delete_observation(id)?;
+            load_workspace_snapshot(store, preferred, month)
+        });
+        if self
+            .state
+            .editing_observation
+            .as_ref()
+            .is_some_and(|e| e.observation_id == id)
+        {
+            self.state.cancel_edit_observation();
+        }
+        self.apply_snapshot_reply(reply_rx, cx);
+    }
+
+    fn on_open_quick_capture(
+        &mut self,
+        _: &OpenQuickCapture,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_quick_capture_modal(window, cx);
+    }
+
+    fn on_close_overlay(&mut self, _: &CloseOverlay, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.quick_capture.open {
+            self.state.close_quick_capture();
+            cx.notify();
+        } else if self.state.settings_open {
+            self.state.close_settings();
+            cx.notify();
+        } else if self.state.editing_observation.is_some() {
+            self.state.cancel_edit_observation();
+            cx.notify();
+        }
     }
 
     pub fn open_settings(
@@ -119,12 +360,13 @@ impl AppShell {
     pub fn submit_create_class(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.class_name_input.read(cx).value().to_string();
         let academic_year = self.class_year_input.read(cx).value().to_string();
+        let month = self.state.active_month;
         let reply_rx = self.db.execute(move |store| {
             let created = store.create_class(&CreateClass {
                 name,
                 academic_year,
             })?;
-            load_workspace_snapshot(store, Some(created.id))
+            load_workspace_snapshot(store, Some(created.id), month)
         });
 
         self.class_name_input
@@ -137,9 +379,10 @@ impl AppShell {
 
     pub fn toggle_archive_class(&mut self, id: ClassId, archived: bool, cx: &mut Context<Self>) {
         let preferred = self.state.active_class_id;
+        let month = self.state.active_month;
         let reply_rx = self.db.execute(move |store| {
             store.set_class_archived(id, archived)?;
-            load_workspace_snapshot(store, preferred)
+            load_workspace_snapshot(store, preferred, month)
         });
         self.apply_snapshot_reply(reply_rx, cx);
     }
@@ -200,6 +443,7 @@ impl AppShell {
         let avatar_color = self.student_avatar_color.clone();
         let editing_id = self.state.editing_student_id;
 
+        let month = self.state.active_month;
         let reply_rx = self.db.execute(move |store| {
             if let Some(id) = editing_id {
                 store.update_student(
@@ -222,7 +466,7 @@ impl AppShell {
                     avatar_color,
                 })?;
             }
-            load_workspace_snapshot(store, Some(class_id))
+            load_workspace_snapshot(store, Some(class_id), month)
         });
 
         self.reset_student_form(window, cx);
@@ -231,9 +475,10 @@ impl AppShell {
 
     pub fn toggle_student_active(&mut self, id: StudentId, active: bool, cx: &mut Context<Self>) {
         let preferred = self.state.active_class_id;
+        let month = self.state.active_month;
         let reply_rx = self.db.execute(move |store| {
             store.set_student_active(id, active)?;
-            load_workspace_snapshot(store, preferred)
+            load_workspace_snapshot(store, preferred, month)
         });
         self.apply_snapshot_reply(reply_rx, cx);
     }
@@ -260,13 +505,14 @@ impl AppShell {
         let editing_id = self.state.editing_tag_id;
         let preferred = self.state.active_class_id;
 
+        let month = self.state.active_month;
         let reply_rx = self.db.execute(move |store| {
             if let Some(id) = editing_id {
                 store.update_domain_tag(id, &name, &color)?;
             } else {
                 store.create_domain_tag(&name, &color)?;
             }
-            load_workspace_snapshot(store, preferred)
+            load_workspace_snapshot(store, preferred, month)
         });
 
         self.reset_tag_form(window, cx);
@@ -275,18 +521,20 @@ impl AppShell {
 
     pub fn delete_tag(&mut self, id: DomainTagId, cx: &mut Context<Self>) {
         let preferred = self.state.active_class_id;
+        let month = self.state.active_month;
         let reply_rx = self.db.execute(move |store| {
             store.delete_domain_tag(id)?;
-            load_workspace_snapshot(store, preferred)
+            load_workspace_snapshot(store, preferred, month)
         });
         self.apply_snapshot_reply(reply_rx, cx);
     }
 
     pub fn update_coverage_target(&mut self, target: u32, cx: &mut Context<Self>) {
         let preferred = self.state.active_class_id;
+        let month = self.state.active_month;
         let reply_rx = self.db.execute(move |store| {
             store.set_coverage_radar_target(target)?;
-            load_workspace_snapshot(store, preferred)
+            load_workspace_snapshot(store, preferred, month)
         });
         self.apply_snapshot_reply(reply_rx, cx);
     }
@@ -316,6 +564,10 @@ impl AppShell {
 impl Render for AppShell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
+            .key_context("FieldNotes")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::on_open_quick_capture))
+            .on_action(cx.listener(Self::on_close_overlay))
             .relative()
             .size_full()
             .bg(Palette::canvas())
@@ -324,6 +576,9 @@ impl Render for AppShell {
             .child(render_workspace(self, cx))
             .when(self.state.settings_open, |this| {
                 this.child(render_settings_sheet(self, cx))
+            })
+            .when(self.state.quick_capture.open, |this| {
+                this.child(render_quick_capture_modal(self, cx))
             })
     }
 }

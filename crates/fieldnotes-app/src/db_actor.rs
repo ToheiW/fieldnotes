@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::thread;
 
-use fieldnotes_core::{ClassId, CoreError, Store};
+use fieldnotes_core::{ClassId, CoreError, ObservationFilter, Store, YearMonth};
 
 use crate::state::WorkspaceSnapshot;
 
@@ -84,11 +84,12 @@ impl DbActor {
     }
 }
 
-/// Loads all workspace state for the active Class (falling back to the first active
-/// Class if `preferred_class_id` is absent or archived).
+/// Loads all workspace state for the active Class and reporting month (falling back
+/// to the first active Class if `preferred_class_id` is absent or archived).
 pub fn load_workspace_snapshot(
     store: &Store,
     preferred_class_id: Option<ClassId>,
+    month: YearMonth,
 ) -> Result<WorkspaceSnapshot, CoreError> {
     let classes = store.list_classes(true)?;
     let active_class_id = preferred_class_id
@@ -97,6 +98,14 @@ pub fn load_workspace_snapshot(
 
     let students = match active_class_id {
         Some(class_id) => store.list_students(class_id, true)?,
+        None => Vec::new(),
+    };
+    let observations = match active_class_id {
+        Some(class_id) => store.list_observations(&ObservationFilter {
+            class_id,
+            month: Some(month),
+            ..Default::default()
+        })?,
         None => Vec::new(),
     };
     let domain_tags = store.list_domain_tags()?;
@@ -108,5 +117,6 @@ pub fn load_workspace_snapshot(
         students,
         domain_tags,
         settings,
+        observations,
     })
 }

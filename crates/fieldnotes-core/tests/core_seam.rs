@@ -278,3 +278,349 @@ fn domain_tags_and_settings_crud() {
         Err(CoreError::Validation(_))
     ));
 }
+
+#[test]
+fn observations_crud_enforces_student_invariant_auto_creates_tags_and_filters() {
+    use fieldnotes_core::{CreateObservation, ObservationFilter, UpdateObservation};
+
+    let mut store = Store::open_in_memory().unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let k1 = store
+        .create_class(&CreateClass {
+            name: "K1".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+
+    let leo = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Leo Chen".to_owned(),
+            short_name: "Leo C.".to_owned(),
+            nickname: Some("Lulu".to_owned()),
+            pronouns: "he/him".to_owned(),
+            avatar_color: "sky".to_owned(),
+        })
+        .unwrap();
+    let mia = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Mia Lin".to_owned(),
+            short_name: "Mia".to_owned(),
+            nickname: None,
+            pronouns: "she/her".to_owned(),
+            avatar_color: "lavender".to_owned(),
+        })
+        .unwrap();
+    let noah = store
+        .create_student(&CreateStudent {
+            class_id: k1.id,
+            full_name: "Noah Wu".to_owned(),
+            short_name: "Noah".to_owned(),
+            nickname: None,
+            pronouns: "he/him".to_owned(),
+            avatar_color: "sage".to_owned(),
+        })
+        .unwrap();
+
+    // Zero-student observation must be rejected.
+    let zero_students = store.create_observation(&CreateObservation {
+        class_id: n2.id,
+        raw_text: "Built a tall block tower".to_owned(),
+        student_ids: vec![],
+        is_quote: false,
+        is_milestone: false,
+        starred: false,
+        context_text: None,
+        observed_at: Some("2026-04-10T09:00:00Z".to_owned()),
+        tags: vec![],
+    });
+    assert!(matches!(zero_students, Err(CoreError::Validation(_))));
+
+    // Student from another class must be rejected.
+    let wrong_class = store.create_observation(&CreateObservation {
+        class_id: n2.id,
+        raw_text: "Wrong class student".to_owned(),
+        student_ids: vec![noah.id],
+        is_quote: false,
+        is_milestone: false,
+        starred: false,
+        context_text: None,
+        observed_at: Some("2026-04-10T09:00:00Z".to_owned()),
+        tags: vec![],
+    });
+    assert!(matches!(wrong_class, Err(CoreError::Validation(_))));
+
+    // Multi-student observation with auto-created tag + existing tag (case-insensitive).
+    let shared = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Built a bridge together and took turns placing arches.".to_owned(),
+            student_ids: vec![leo.id, mia.id, leo.id], // duplicates deduplicated
+            is_quote: false,
+            is_milestone: true,
+            starred: false,
+            context_text: Some("Block Corner".to_owned()),
+            observed_at: Some("2026-04-12T10:15:00Z".to_owned()),
+            tags: vec!["social".to_owned(), "Block Play".to_owned()],
+        })
+        .unwrap();
+    assert_eq!(shared.students.len(), 2);
+    assert!(shared.is_milestone);
+    assert!(!shared.starred);
+    assert!(!shared.is_quote);
+    assert_eq!(shared.context_text.as_deref(), Some("Block Corner"));
+    let tag_names: Vec<&str> = shared.domain_tags.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(tag_names, vec!["Block Play", "Social"]);
+
+    // Starred toggles independently of Milestone.
+    let starred = store.set_observation_starred(shared.id, true).unwrap();
+    assert!(starred.starred);
+    assert!(starred.is_milestone);
+    let unstarred = store.set_observation_starred(shared.id, false).unwrap();
+    assert!(!unstarred.starred);
+    assert!(unstarred.is_milestone);
+
+    // Quote observation in March (different month) + another in April.
+    let quote_obs = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "\"Look, the snail is carrying its house!\"".to_owned(),
+            student_ids: vec![mia.id],
+            is_quote: true,
+            is_milestone: false,
+            starred: true,
+            context_text: Some("Garden walk".to_owned()),
+            observed_at: Some("2026-03-28T08:30:00Z".to_owned()),
+            tags: vec!["Inquiry".to_owned()],
+        })
+        .unwrap();
+    assert!(quote_obs.is_quote);
+    assert!(quote_obs.starred);
+    assert!(!quote_obs.is_milestone);
+
+    let april_only = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Zipped his own jacket before outdoor play.".to_owned(),
+            student_ids: vec![leo.id],
+            is_quote: false,
+            is_milestone: true,
+            starred: true,
+            context_text: None,
+            observed_at: Some("2026-04-15T14:00:00Z".to_owned()),
+            tags: vec!["Self-Help".to_owned()],
+        })
+        .unwrap();
+
+    // Filter by month (April 2026) -> newest first: april_only, shared.
+    let april_list = store
+        .list_observations(&ObservationFilter {
+            class_id: n2.id,
+            month: Some(YearMonth::new(2026, 4).unwrap()),
+            ..Default::default()
+        })
+        .unwrap();
+    let april_ids: Vec<_> = april_list.iter().map(|o| o.id).collect();
+    assert_eq!(april_ids, vec![april_only.id, shared.id]);
+
+    // Filter by student_id (Mia) across all months -> shared, quote_obs.
+    let mia_list = store
+        .list_observations(&ObservationFilter {
+            class_id: n2.id,
+            student_id: Some(mia.id),
+            ..Default::default()
+        })
+        .unwrap();
+    let mia_ids: Vec<_> = mia_list.iter().map(|o| o.id).collect();
+    assert_eq!(mia_ids, vec![shared.id, quote_obs.id]);
+
+    // Filter by starred_only + since/until.
+    let starred_april = store
+        .list_observations(&ObservationFilter {
+            class_id: n2.id,
+            since: Some("2026-04-01T00:00:00Z".to_owned()),
+            until: Some("2026-04-30T23:59:59Z".to_owned()),
+            starred_only: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(starred_april.len(), 1);
+    assert_eq!(starred_april[0].id, april_only.id);
+
+    // Update observation: rejects 0 students, updates fields & auto-creates tag.
+    let bad_update = store.update_observation(
+        shared.id,
+        &UpdateObservation {
+            raw_text: "Updated".to_owned(),
+            student_ids: vec![],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: None,
+            tags: vec![],
+        },
+    );
+    assert!(matches!(bad_update, Err(CoreError::Validation(_))));
+
+    let updated = store
+        .update_observation(
+            shared.id,
+            &UpdateObservation {
+                raw_text: "Built a long bridge together.".to_owned(),
+                student_ids: vec![mia.id],
+                is_quote: true,
+                is_milestone: false,
+                starred: true,
+                context_text: Some("Rug area".to_owned()),
+                observed_at: Some("2026-04-13T11:00:00Z".to_owned()),
+                tags: vec!["Collaboration".to_owned()],
+            },
+        )
+        .unwrap();
+    assert_eq!(updated.raw_text, "Built a long bridge together.");
+    assert_eq!(updated.students.len(), 1);
+    assert_eq!(updated.students[0].id, mia.id);
+    assert!(updated.is_quote);
+    assert!(!updated.is_milestone);
+    assert!(updated.starred);
+    assert_eq!(updated.domain_tags.len(), 1);
+    assert_eq!(updated.domain_tags[0].name, "Collaboration");
+
+    // Delete observation.
+    store.delete_observation(shared.id).unwrap();
+    assert!(matches!(
+        store.get_observation(shared.id),
+        Err(CoreError::NotFound { .. })
+    ));
+    // Students and Domain Tags remain intact.
+    assert_eq!(store.list_students(n2.id, false).unwrap().len(), 2);
+}
+
+#[test]
+fn quick_capture_parser_resolves_mentions_tags_and_clean_prose() {
+    use fieldnotes_core::{
+        CaptureTrigger, active_capture_trigger, apply_student_completion, apply_tag_completion,
+        parse_quick_capture,
+    };
+
+    let mut store = Store::open_in_memory().unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let leo_c = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Leo Chen".to_owned(),
+            short_name: "Leo C.".to_owned(),
+            nickname: Some("Lulu".to_owned()),
+            pronouns: "he/him".to_owned(),
+            avatar_color: "sky".to_owned(),
+        })
+        .unwrap();
+    let leo_m = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Leo Martin".to_owned(),
+            short_name: "Leo M.".to_owned(),
+            nickname: None,
+            pronouns: "he/him".to_owned(),
+            avatar_color: "amber".to_owned(),
+        })
+        .unwrap();
+    let mia = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Mia Lin".to_owned(),
+            short_name: "Mia".to_owned(),
+            nickname: Some("Mimi".to_owned()),
+            pronouns: "she/her".to_owned(),
+            avatar_color: "lavender".to_owned(),
+        })
+        .unwrap();
+    let students = vec![leo_c.clone(), leo_m.clone(), mia.clone()];
+
+    // Leading multi-student mentions with connector & punctuation + #tags stripped.
+    let parsed = parse_quick_capture(
+        "@Mia & @\"Leo C.\": built a bridge together #Social #\"Block Play\"",
+        &students,
+    );
+    assert_eq!(parsed.student_ids, vec![mia.id, leo_c.id]);
+    assert_eq!(parsed.tag_names, vec!["Social", "Block Play"]);
+    assert_eq!(parsed.clean_text, "built a bridge together");
+
+    // Unquoted multi-word/punctuated short_name + case-insensitive nickname mid-sentence.
+    let mid = parse_quick_capture(
+        "@Leo C. shared his blocks with @mimi during free play #Social #social",
+        &students,
+    );
+    assert_eq!(mid.student_ids, vec![leo_c.id, mia.id]);
+    assert_eq!(mid.tag_names, vec!["Social"]);
+    assert_eq!(
+        mid.clean_text,
+        "shared his blocks with Mia during free play"
+    );
+
+    // Mid-sentence nickname replaced with plain short_name; email not treated as mention.
+    let nick_mid = parse_quick_capture(
+        "She helped @lulu zip his coat (note: mom@example.com) #Self-Help",
+        &students,
+    );
+    assert_eq!(nick_mid.student_ids, vec![leo_c.id]);
+    assert_eq!(nick_mid.tag_names, vec!["Self-Help"]);
+    assert_eq!(
+        nick_mid.clean_text,
+        "She helped Leo C. zip his coat (note: mom@example.com)"
+    );
+
+    // Unambiguous prefix matches Mia; ambiguous prefix @Le stays literal.
+    let prefix_ok = parse_quick_capture("@Mi counted to twenty #Numeracy", &students);
+    assert_eq!(prefix_ok.student_ids, vec![mia.id]);
+    assert_eq!(prefix_ok.clean_text, "counted to twenty");
+
+    let prefix_ambig = parse_quick_capture("@Le painted a rainbow", &students);
+    assert!(prefix_ambig.student_ids.is_empty());
+    assert_eq!(prefix_ambig.clean_text, "@Le painted a rainbow");
+
+    // Zero students with tag -> clean text preserved, empty student_ids.
+    let zero = parse_quick_capture("Found a caterpillar in the garden #Inquiry", &students);
+    assert!(zero.student_ids.is_empty());
+    assert_eq!(zero.tag_names, vec!["Inquiry"]);
+    assert_eq!(zero.clean_text, "Found a caterpillar in the garden");
+
+    // Autocomplete trigger and completion helpers.
+    assert_eq!(
+        active_capture_trigger("Built with @le"),
+        Some(CaptureTrigger::Student("le".to_owned()))
+    );
+    assert_eq!(
+        active_capture_trigger("Built with #se"),
+        Some(CaptureTrigger::Tag("se".to_owned()))
+    );
+    assert_eq!(active_capture_trigger("mom@example.com"), None);
+    assert_eq!(
+        apply_student_completion("Built with @le", &leo_c),
+        "Built with @\"Leo C.\" "
+    );
+    assert_eq!(
+        apply_student_completion("Built with @m", &mia),
+        "Built with @Mia "
+    );
+    assert_eq!(
+        apply_tag_completion("Built tower #bl", "Block Play"),
+        "Built tower #\"Block Play\" "
+    );
+    assert_eq!(
+        apply_tag_completion("Built tower #se", "Self-Help"),
+        "Built tower #Self-Help "
+    );
+}

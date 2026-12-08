@@ -1,4 +1,7 @@
-use fieldnotes_core::{ClassId, CoreError, CreateClass, Store, UpsertStudent};
+use fieldnotes_core::{
+    ClassId, CoreError, CreateClass, CreateObservation, ObservationFilter, Store, StudentId,
+    UpsertStudent, YearMonth,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -69,6 +72,90 @@ pub fn tool_definitions() -> Value {
                 "required": ["students"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "create_observation",
+            "description": "Create an Observation linked to one or more Students in a Class. Auto-creates missing Domain Tags and rejects zero-Student Observations.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "class_id": {
+                        "type": "integer",
+                        "description": "Optional Class ID. Omit when exactly one active Class exists."
+                    },
+                    "raw_text": {
+                        "type": "string",
+                        "description": "Observation prose text."
+                    },
+                    "student_ids": {
+                        "type": "array",
+                        "items": { "type": "integer" },
+                        "minItems": 1,
+                        "description": "One or more Student IDs belonging to the Class."
+                    },
+                    "is_quote": {
+                        "type": "boolean",
+                        "description": "True when the Observation is a verbatim Quote."
+                    },
+                    "is_milestone": {
+                        "type": "boolean",
+                        "description": "True when the Observation marks a developmental Milestone."
+                    },
+                    "starred": {
+                        "type": "boolean",
+                        "description": "True when bookmarked as Starred."
+                    },
+                    "context_text": {
+                        "type": ["string", "null"],
+                        "description": "Optional brief context or location (for example, 'Block Corner')."
+                    },
+                    "observed_at": {
+                        "type": ["string", "null"],
+                        "description": "Optional UTC RFC 3339 timestamp; defaults to now."
+                    },
+                    "tags": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional Domain Tag names (unknown tags are created automatically)."
+                    }
+                },
+                "required": ["raw_text", "student_ids"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "list_observations",
+            "description": "List Observations for a Class with optional filters for Student, reporting month (YYYY-MM), since/until date bounds, and starred_only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "class_id": {
+                        "type": "integer",
+                        "description": "Optional Class ID. Omit when exactly one active Class exists."
+                    },
+                    "student_id": {
+                        "type": "integer",
+                        "description": "Optional Student ID filter."
+                    },
+                    "month": {
+                        "type": "string",
+                        "description": "Optional reporting month in YYYY-MM format."
+                    },
+                    "since": {
+                        "type": "string",
+                        "description": "Optional inclusive lower bound (RFC 3339 timestamp or YYYY-MM-DD)."
+                    },
+                    "until": {
+                        "type": "string",
+                        "description": "Optional inclusive upper bound (RFC 3339 timestamp or YYYY-MM-DD)."
+                    },
+                    "starred_only": {
+                        "type": "boolean",
+                        "description": "When true, return only Starred Observations."
+                    }
+                },
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -89,6 +176,34 @@ struct CreateClassArgs {
 struct UpsertStudentsArgs {
     class_id: Option<ClassId>,
     students: Vec<UpsertStudent>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateObservationArgs {
+    class_id: Option<ClassId>,
+    raw_text: String,
+    student_ids: Vec<StudentId>,
+    #[serde(default)]
+    is_quote: bool,
+    #[serde(default)]
+    is_milestone: bool,
+    #[serde(default)]
+    starred: bool,
+    context_text: Option<String>,
+    observed_at: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ListObservationsArgs {
+    class_id: Option<ClassId>,
+    student_id: Option<StudentId>,
+    month: Option<YearMonth>,
+    since: Option<String>,
+    until: Option<String>,
+    #[serde(default)]
+    starred_only: bool,
 }
 
 pub enum ToolDispatchOutcome {
@@ -148,6 +263,60 @@ pub fn dispatch_tool(store: &mut Store, name: &str, arguments: Value) -> ToolDis
             Err(err) => ToolDispatchOutcome::ProtocolError {
                 code: ERR_INVALID_PARAMS,
                 message: format!("invalid arguments for upsert_students: {err}"),
+            },
+        },
+        "create_observation" => match serde_json::from_value::<CreateObservationArgs>(args) {
+            Ok(parsed) => match store.resolve_class_id(parsed.class_id) {
+                Ok(class_id) => {
+                    let input = CreateObservation {
+                        class_id,
+                        raw_text: parsed.raw_text,
+                        student_ids: parsed.student_ids,
+                        is_quote: parsed.is_quote,
+                        is_milestone: parsed.is_milestone,
+                        starred: parsed.starred,
+                        context_text: parsed.context_text,
+                        observed_at: parsed.observed_at,
+                        tags: parsed.tags,
+                    };
+                    match store.create_observation(&input) {
+                        Ok(observation) => ToolDispatchOutcome::Result(tool_result_ok(&json!({
+                            "observation": observation
+                        }))),
+                        Err(err) => ToolDispatchOutcome::Result(core_error_to_tool_result(&err)),
+                    }
+                }
+                Err(err) => ToolDispatchOutcome::Result(core_error_to_tool_result(&err)),
+            },
+            Err(err) => ToolDispatchOutcome::ProtocolError {
+                code: ERR_INVALID_PARAMS,
+                message: format!("invalid arguments for create_observation: {err}"),
+            },
+        },
+        "list_observations" => match serde_json::from_value::<ListObservationsArgs>(args) {
+            Ok(parsed) => match store.resolve_class_id(parsed.class_id) {
+                Ok(class_id) => {
+                    let filter = ObservationFilter {
+                        class_id,
+                        student_id: parsed.student_id,
+                        month: parsed.month,
+                        since: parsed.since,
+                        until: parsed.until,
+                        starred_only: parsed.starred_only,
+                    };
+                    match store.list_observations(&filter) {
+                        Ok(observations) => ToolDispatchOutcome::Result(tool_result_ok(&json!({
+                            "class_id": class_id,
+                            "observations": observations
+                        }))),
+                        Err(err) => ToolDispatchOutcome::Result(core_error_to_tool_result(&err)),
+                    }
+                }
+                Err(err) => ToolDispatchOutcome::Result(core_error_to_tool_result(&err)),
+            },
+            Err(err) => ToolDispatchOutcome::ProtocolError {
+                code: ERR_INVALID_PARAMS,
+                message: format!("invalid arguments for list_observations: {err}"),
             },
         },
         unknown => ToolDispatchOutcome::ProtocolError {

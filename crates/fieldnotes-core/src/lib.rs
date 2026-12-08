@@ -2,13 +2,19 @@
 
 pub mod error;
 pub mod migrations;
+pub mod parser;
 pub mod store;
 pub mod types;
 
 pub use error::CoreError;
+pub use parser::{
+    CaptureTrigger, ParsedQuickCapture, active_capture_trigger, apply_student_completion,
+    apply_tag_completion, parse_quick_capture,
+};
 pub use store::{DB_PATH_ENV, Store, resolve_db_path};
 pub use types::{
-    AppSettings, Class, ClassId, CreateClass, CreateStudent, DomainTag, DomainTagId, GroupId,
-    InboxItemId, ObservationId, ReportId, Student, StudentId, UpdateClass, UpdateStudent,
-    UpsertStudent, YearMonth, now_utc_rfc3339,
+    AppSettings, Class, ClassId, CreateClass, CreateObservation, CreateStudent, DomainTag,
+    DomainTagId, GroupId, InboxItemId, Observation, ObservationFilter, ObservationId, ReportId,
+    Student, StudentId, UpdateClass, UpdateObservation, UpdateStudent, UpsertStudent, YearMonth,
+    normalize_date_or_timestamp, normalize_utc_rfc3339, now_utc_rfc3339,
 };

@@ -5,6 +5,7 @@ use gpui_kit::*;
 use crate::state::{AppMode, SettingsTab};
 use crate::theme::{FontSize, Palette, Radius, Spacing, semantic_pill_colors};
 use crate::views::app_shell::AppShell;
+use crate::views::daily_log::render_daily_log;
 
 pub fn render_workspace(shell: &AppShell, cx: &mut Context<AppShell>) -> impl IntoElement {
     let active_class = shell.state.active_class().cloned();
@@ -66,7 +67,12 @@ pub fn render_workspace(shell: &AppShell, cx: &mut Context<AppShell>) -> impl In
                                 })),
                         ),
                 )
-                .child(render_student_chips_card(&active_students, cx))
+                .child(match mode {
+                    AppMode::DailyLog => render_daily_log(shell, cx).into_any_element(),
+                    AppMode::ReportStudio => {
+                        render_student_chips_card(&active_students, cx).into_any_element()
+                    }
+                })
                 .into_any_element(),
         })
 }

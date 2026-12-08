@@ -48,6 +48,22 @@ impl Palette {
         rgb(0xFDF6E9).into()
     }
 
+    pub fn quote_border() -> Hsla {
+        rgb(0xE9D7B4).into()
+    }
+
+    pub fn milestone_bg() -> Hsla {
+        rgb(0xFBF2E1).into()
+    }
+
+    pub fn milestone_fg() -> Hsla {
+        rgb(0x82571C).into()
+    }
+
+    pub fn star_active() -> Hsla {
+        rgb(0xD4902A).into()
+    }
+
     pub fn danger() -> Hsla {
         rgb(0xC24942).into()
     }

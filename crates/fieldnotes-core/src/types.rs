@@ -2,8 +2,8 @@ use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 
 use crate::error::CoreError;
 
@@ -238,8 +238,121 @@ pub struct AppSettings {
     pub coverage_radar_target: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Observation {
+    pub id: ObservationId,
+    pub class_id: ClassId,
+    pub raw_text: String,
+    pub is_quote: bool,
+    pub is_milestone: bool,
+    pub starred: bool,
+    pub context_text: Option<String>,
+    pub observed_at: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub students: Vec<Student>,
+    pub domain_tags: Vec<DomainTag>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateObservation {
+    pub class_id: ClassId,
+    pub raw_text: String,
+    pub student_ids: Vec<StudentId>,
+    pub is_quote: bool,
+    pub is_milestone: bool,
+    pub starred: bool,
+    pub context_text: Option<String>,
+    pub observed_at: Option<String>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateObservation {
+    pub raw_text: String,
+    pub student_ids: Vec<StudentId>,
+    pub is_quote: bool,
+    pub is_milestone: bool,
+    pub starred: bool,
+    pub context_text: Option<String>,
+    pub observed_at: Option<String>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservationFilter {
+    pub class_id: ClassId,
+    pub student_id: Option<StudentId>,
+    pub month: Option<YearMonth>,
+    pub since: Option<String>,
+    pub until: Option<String>,
+    pub starred_only: bool,
+}
+
+impl Default for ObservationFilter {
+    fn default() -> Self {
+        Self {
+            class_id: ClassId::new(0),
+            student_id: None,
+            month: None,
+            since: None,
+            until: None,
+            starred_only: false,
+        }
+    }
+}
+
 pub fn now_utc_rfc3339() -> Result<String, CoreError> {
-    OffsetDateTime::now_utc()
-        .format(&Rfc3339)
+    let dt = OffsetDateTime::now_utc()
+        .replace_nanosecond(0)
+        .map_err(|err| CoreError::TimeFormat(err.to_string()))?;
+    dt.format(&Rfc3339)
         .map_err(|err| CoreError::TimeFormat(err.to_string()))
+}
+
+/// Normalizes an RFC 3339 timestamp to whole-second UTC (`YYYY-MM-DDTHH:MM:SSZ`)
+/// so SQLite string comparisons match chronological order.
+pub fn normalize_utc_rfc3339(raw: &str) -> Result<String, CoreError> {
+    let trimmed = raw.trim();
+    let parsed = OffsetDateTime::parse(trimmed, &Rfc3339).map_err(|err| {
+        CoreError::Validation(format!("invalid RFC 3339 timestamp '{trimmed}': {err}"))
+    })?;
+    let utc = parsed
+        .to_offset(UtcOffset::UTC)
+        .replace_nanosecond(0)
+        .map_err(|err| CoreError::TimeFormat(err.to_string()))?;
+    utc.format(&Rfc3339)
+        .map_err(|err| CoreError::TimeFormat(err.to_string()))
+}
+
+/// Parses either a full RFC 3339 timestamp or a `YYYY-MM-DD` date bound into UTC RFC 3339.
+/// When `end_of_day` is true, plain dates expand to `23:59:59Z`; otherwise `00:00:00Z`.
+pub fn normalize_date_or_timestamp(raw: &str, end_of_day: bool) -> Result<String, CoreError> {
+    let trimmed = raw.trim();
+    if trimmed.len() == 10 && trimmed.as_bytes()[4] == b'-' && trimmed.as_bytes()[7] == b'-' {
+        let year = trimmed[0..4]
+            .parse::<i32>()
+            .map_err(|_| CoreError::Validation(format!("invalid date '{trimmed}'")))?;
+        let month_num = trimmed[5..7]
+            .parse::<u8>()
+            .map_err(|_| CoreError::Validation(format!("invalid date '{trimmed}'")))?;
+        let day = trimmed[8..10]
+            .parse::<u8>()
+            .map_err(|_| CoreError::Validation(format!("invalid date '{trimmed}'")))?;
+        let month = Month::try_from(month_num)
+            .map_err(|_| CoreError::Validation(format!("invalid date '{trimmed}'")))?;
+        let date = Date::from_calendar_date(year, month, day)
+            .map_err(|_| CoreError::Validation(format!("invalid date '{trimmed}'")))?;
+        let time = if end_of_day {
+            Time::from_hms(23, 59, 59)
+        } else {
+            Time::from_hms(0, 0, 0)
+        }
+        .map_err(|err| CoreError::TimeFormat(err.to_string()))?;
+        let dt = PrimitiveDateTime::new(date, time).assume_utc();
+        return dt
+            .format(&Rfc3339)
+            .map_err(|err| CoreError::TimeFormat(err.to_string()));
+    }
+    normalize_utc_rfc3339(trimmed)
 }
