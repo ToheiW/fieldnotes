@@ -61,7 +61,11 @@ impl AppShell {
             if let Ok(result) = reply_rx.recv_async().await {
                 let _ = weak.update(cx, |this, cx| {
                     match result {
-                        Ok(data) => this.state.apply_report_studio_student_data(data),
+                        Ok(data) => {
+                            if this.state.apply_report_studio_student_data(data) {
+                                this.pending_editor_sync = true;
+                            }
+                        }
                         Err(err) => this.state.set_error(err.to_string()),
                     }
                     cx.notify();
@@ -137,21 +141,24 @@ impl AppShell {
             if let Some(text) = dirty_text {
                 store.save_teacher_report_draft(student_id, month, &text)?;
             }
-            store.set_report_status(student_id, month, status)?;
+            let updated_report = store.set_report_status(student_id, month, status)?;
             let snapshot = load_workspace_snapshot(store, Some(class_id), month)?;
             let student_data = load_report_studio_student(store, class_id, student_id, month)?;
-            Ok((snapshot, student_data))
+            Ok((updated_report, snapshot, student_data))
         });
 
         cx.spawn(async move |weak, cx| {
             if let Ok(result) = reply_rx.recv_async().await {
                 let _ = weak.update(cx, |this, cx| {
                     match result {
-                        Ok((snapshot, student_data)) => {
-                            let saved = this.state.report_studio.draft_text.clone();
-                            this.state.report_studio.mark_saved(&saved);
-                            this.state.apply_snapshot(snapshot);
-                            this.state.apply_report_studio_student_data(student_data);
+                        Ok((updated_report, snapshot, student_data)) => {
+                            this.state.report_studio.mark_saved_report(&updated_report);
+                            if this.state.apply_snapshot(snapshot) {
+                                this.pending_editor_sync = true;
+                            }
+                            if this.state.apply_report_studio_student_data(student_data) {
+                                this.pending_editor_sync = true;
+                            }
                         }
                         Err(err) => this.state.set_error(err.to_string()),
                     }
@@ -179,6 +186,7 @@ impl AppShell {
             let _ = weak.update(cx, |this, cx| {
                 if this.report_autosave_generation == target_gen
                     && this.state.report_studio.is_dirty()
+                    && this.state.report_studio.external_conflict.is_none()
                 {
                     this.flush_report_draft_now(cx);
                 }
@@ -196,26 +204,28 @@ impl AppShell {
         };
         let month = self.state.active_month;
         let text_to_save = self.state.report_studio.draft_text.clone();
-        let saved_copy = text_to_save.clone();
         self.state.report_studio.mark_saving();
         cx.notify();
 
         let reply_rx = self.db.execute(move |store| {
-            store.save_teacher_report_draft(student_id, month, &text_to_save)?;
-            load_workspace_snapshot(store, Some(class_id), month)
+            let saved_report = store.save_teacher_report_draft(student_id, month, &text_to_save)?;
+            let snapshot = load_workspace_snapshot(store, Some(class_id), month)?;
+            Ok((saved_report, snapshot))
         });
 
         cx.spawn(async move |weak, cx| {
             if let Ok(result) = reply_rx.recv_async().await {
                 let _ = weak.update(cx, |this, cx| {
                     match result {
-                        Ok(snapshot) => {
+                        Ok((saved_report, snapshot)) => {
                             if this.state.report_studio.selected_student_id == Some(student_id)
                                 && this.state.active_month == month
                             {
-                                this.state.report_studio.mark_saved(&saved_copy);
+                                this.state.report_studio.mark_saved_report(&saved_report);
                             }
-                            this.state.apply_snapshot(snapshot);
+                            if this.state.apply_snapshot(snapshot) {
+                                this.pending_editor_sync = true;
+                            }
                         }
                         Err(err) => this.state.set_error(err.to_string()),
                     }
@@ -224,6 +234,21 @@ impl AppShell {
             }
         })
         .detach();
+    }
+
+    pub fn resolve_report_conflict_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(adopted) = self.state.report_studio.resolve_conflict_reload() {
+            self.sync_report_editor_value(adopted, window, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn resolve_report_conflict_keep_mine(&mut self, cx: &mut Context<Self>) {
+        self.state.report_studio.resolve_conflict_keep_mine();
+        if self.state.report_studio.is_dirty() {
+            self.schedule_report_autosave(cx);
+        }
+        cx.notify();
     }
 
     pub fn toggle_duplicate_cluster_expanded(&mut self, group_id: GroupId, cx: &mut Context<Self>) {

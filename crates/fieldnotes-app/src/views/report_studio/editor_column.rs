@@ -22,6 +22,7 @@ pub fn render_editor_column(shell: &AppShell, cx: &mut Context<AppShell>) -> imp
     let prev_month_label = shell.state.active_month.prev().display_label();
     let prev_report = shell.state.report_studio.previous_report.clone();
     let copied_feedback = shell.state.report_studio.copied_feedback;
+    let has_external_conflict = shell.state.report_studio.external_conflict.is_some();
 
     v_flex()
         .flex_1()
@@ -176,6 +177,65 @@ pub fn render_editor_column(shell: &AppShell, cx: &mut Context<AppShell>) -> imp
                                         .unwrap_or_else(|| {
                                             format!("No Report recorded for {prev_month_label}.")
                                         }),
+                                ),
+                        )
+                        .into_any_element()
+                } else {
+                    div().into_any_element()
+                })
+                .child(if has_external_conflict {
+                    h_flex()
+                        .id("report-external-conflict-banner")
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .gap(Spacing::SM)
+                        .px(Spacing::MD)
+                        .py(Spacing::SM)
+                        .rounded(Radius::MD)
+                        .bg(Palette::milestone_bg())
+                        .border_1()
+                        .border_color(Palette::quote_border())
+                        .child(
+                            v_flex()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(FontSize::XS)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(Palette::milestone_fg())
+                                        .child("Updated externally"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(FontSize::XS)
+                                        .text_color(Palette::text_secondary())
+                                        .child(
+                                            "This Report changed on disk while you have unsaved edits.",
+                                        ),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .gap(Spacing::XS)
+                                .items_center()
+                                .child(
+                                    Button::new("conflict-reload-btn")
+                                        .xsmall()
+                                        .primary()
+                                        .label("Reload")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.resolve_report_conflict_reload(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("conflict-keep-mine-btn")
+                                        .xsmall()
+                                        .ghost()
+                                        .label("Keep mine")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.resolve_report_conflict_keep_mine(cx);
+                                        })),
                                 ),
                         )
                         .into_any_element()

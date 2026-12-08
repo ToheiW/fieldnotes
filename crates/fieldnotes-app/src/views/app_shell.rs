@@ -16,6 +16,7 @@ use crate::views::quick_capture::render_quick_capture_modal;
 use crate::views::settings_sheet::render_settings_sheet;
 use crate::views::top_bar::render_top_bar;
 use crate::views::workspace::render_workspace;
+use crate::watcher::{DEFAULT_WATCH_DEBOUNCE, DbWatcher};
 
 actions!(fieldnotes, [OpenQuickCapture, FocusSearch, CloseOverlay]);
 
@@ -47,7 +48,9 @@ pub struct AppShell {
     pub report_editor_input: Entity<TextareaState>,
     pub progression_summary_input: Entity<InputState>,
     pub(crate) syncing_report_editor: bool,
+    pub(crate) pending_editor_sync: bool,
     pub(crate) report_autosave_generation: u64,
+    _db_watcher: Option<DbWatcher>,
 }
 
 impl AppShell {
@@ -144,6 +147,28 @@ impl AppShell {
         })
         .detach();
 
+        let db_watcher = db.db_path().and_then(|path| {
+            match DbWatcher::start(path, db.clone(), DEFAULT_WATCH_DEBOUNCE) {
+                Ok(watcher) => Some(watcher),
+                Err(err) => {
+                    eprintln!("failed to start FieldNotes database watcher: {err}");
+                    None
+                }
+            }
+        });
+        let external_rx = db.subscribe_external_changes();
+        cx.spawn(async move |weak, cx| {
+            while external_rx.recv_async().await.is_ok() {
+                let updated = weak.update(cx, |this, cx| {
+                    this.reload_for_mcp_sync(cx);
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         let shell = Self {
             state: AppState::new(initial_month),
             local_offset,
@@ -172,7 +197,9 @@ impl AppShell {
             report_editor_input,
             progression_summary_input,
             syncing_report_editor: false,
+            pending_editor_sync: false,
             report_autosave_generation: 0,
+            _db_watcher: db_watcher,
         };
         shell.reload_workspace(None, cx);
         shell
@@ -187,14 +214,62 @@ impl AppShell {
         self.apply_snapshot_reply(reply_rx, cx);
     }
 
+    /// Unified live-reload and manual `MCP Synced` refresh path. Reloads Daily Log,
+    /// Unsorted count, Coverage Radar, Report Studio progress checklist, collated
+    /// Progressions/Duplicate Clusters, active search, and clean/unopened Report drafts
+    /// without clobbering unsaved local edits in the open Report editor.
+    pub fn reload_for_mcp_sync(&mut self, cx: &mut Context<Self>) {
+        self.state.mcp_sync.mark_syncing();
+        cx.notify();
+
+        self.db.record_data_version();
+        let target_class = self.state.active_class_id;
+        let month = self.state.active_month;
+        let reply_rx = self
+            .db
+            .execute(move |store| load_workspace_snapshot(store, target_class, month));
+
+        cx.spawn(async move |weak, cx| {
+            if let Ok(result) = reply_rx.recv_async().await {
+                let _ = weak.update(cx, |this, cx| {
+                    match result {
+                        Ok(snapshot) => {
+                            if this.state.apply_snapshot(snapshot) {
+                                this.pending_editor_sync = true;
+                            }
+                            if this.state.search.is_active() {
+                                this.refresh_search(cx);
+                            }
+                            if this.state.report_studio.selected_student_id.is_some() {
+                                this.load_selected_report_student_data(cx);
+                            }
+                            let now_local = OffsetDateTime::now_utc().to_offset(this.local_offset);
+                            let synced_label =
+                                format!("{:02}:{:02}", now_local.hour(), now_local.minute());
+                            this.state.mcp_sync.mark_synced(synced_label);
+                        }
+                        Err(err) => {
+                            this.state.mcp_sync.mark_synced("");
+                            this.state.set_error(err.to_string());
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     pub fn prev_month(&mut self, cx: &mut Context<Self>) {
         self.state.prev_month();
+        self.pending_editor_sync = true;
         self.reload_workspace(self.state.active_class_id, cx);
         cx.notify();
     }
 
     pub fn next_month(&mut self, cx: &mut Context<Self>) {
         self.state.next_month();
+        self.pending_editor_sync = true;
         self.reload_workspace(self.state.active_class_id, cx);
         cx.notify();
     }
@@ -853,7 +928,9 @@ impl AppShell {
                 let _ = weak.update(cx, |this, cx| {
                     match result {
                         Ok(snapshot) => {
-                            this.state.apply_snapshot(snapshot);
+                            if this.state.apply_snapshot(snapshot) {
+                                this.pending_editor_sync = true;
+                            }
                             if this.state.search.is_active() {
                                 this.refresh_search(cx);
                             }
@@ -872,7 +949,12 @@ impl AppShell {
 }
 
 impl Render for AppShell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending_editor_sync {
+            self.pending_editor_sync = false;
+            let text = self.state.report_studio.draft_text.clone();
+            self.sync_report_editor_value(text, window, cx);
+        }
         v_flex()
             .key_context("FieldNotes")
             .track_focus(&self.focus_handle)

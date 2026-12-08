@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 
 use fieldnotes_core::{ClassId, CoreError, ObservationFilter, Store, StudentId, YearMonth};
@@ -7,11 +7,28 @@ use crate::state::{ReportStudioStudentData, WorkspaceSnapshot};
 
 type DbJob = Box<dyn FnOnce(&mut Store) + Send + 'static>;
 
+/// Emitted by the DB actor when SQLite's `PRAGMA data_version` advances due to a
+/// commit from another connection (such as `fieldnotes-mcp`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExternalChangeEvent {
+    pub data_version: i64,
+}
+
+enum ActorMessage {
+    Execute(DbJob),
+    CheckExternalChanges {
+        reply_tx: Option<flume::Sender<Result<bool, CoreError>>>,
+    },
+    RecordDataVersion,
+    SubscribeExternalChanges(flume::Sender<ExternalChangeEvent>),
+}
+
 /// Handle to the dedicated SQLite actor thread. Every DB call runs off GPUI's
 /// render thread and returns results via a bounded `flume` channel.
 #[derive(Clone)]
 pub struct DbActor {
-    tx: flume::Sender<DbJob>,
+    tx: flume::Sender<ActorMessage>,
+    db_path: Option<PathBuf>,
 }
 
 impl DbActor {
@@ -21,18 +38,24 @@ impl DbActor {
     }
 
     pub fn spawn_path(path: PathBuf) -> Result<Self, CoreError> {
-        Self::spawn_with(move || Store::open_path(&path))
+        let open_path = path.clone();
+        Self::spawn_with(Some(path), move || Store::open_path(&open_path))
     }
 
     pub fn spawn_in_memory() -> Result<Self, CoreError> {
-        Self::spawn_with(Store::open_in_memory)
+        Self::spawn_with(None, Store::open_in_memory)
     }
 
-    fn spawn_with<F>(open_fn: F) -> Result<Self, CoreError>
+    #[must_use]
+    pub fn db_path(&self) -> Option<&Path> {
+        self.db_path.as_deref()
+    }
+
+    fn spawn_with<F>(db_path: Option<PathBuf>, open_fn: F) -> Result<Self, CoreError>
     where
         F: FnOnce() -> Result<Store, CoreError> + Send + 'static,
     {
-        let (tx, rx) = flume::unbounded::<DbJob>();
+        let (tx, rx) = flume::unbounded::<ActorMessage>();
         let (init_tx, init_rx) = flume::bounded::<Result<(), CoreError>>(1);
 
         thread::Builder::new()
@@ -49,13 +72,48 @@ impl DbActor {
                     }
                 };
 
-                while let Ok(job) = rx.recv() {
-                    job(&mut store);
+                let mut last_data_version = store.data_version().unwrap_or(0);
+                let mut subscribers: Vec<flume::Sender<ExternalChangeEvent>> = Vec::new();
+
+                while let Ok(msg) = rx.recv() {
+                    match msg {
+                        ActorMessage::Execute(job) => job(&mut store),
+                        ActorMessage::CheckExternalChanges { reply_tx } => {
+                            match store.data_version() {
+                                Ok(current) => {
+                                    let changed = current != last_data_version;
+                                    if changed {
+                                        last_data_version = current;
+                                        let event = ExternalChangeEvent {
+                                            data_version: current,
+                                        };
+                                        subscribers.retain(|sub| sub.send(event).is_ok());
+                                    }
+                                    if let Some(tx) = reply_tx {
+                                        let _ = tx.send(Ok(changed));
+                                    }
+                                }
+                                Err(err) => {
+                                    if let Some(tx) = reply_tx {
+                                        let _ = tx.send(Err(err));
+                                    }
+                                }
+                            }
+                        }
+                        ActorMessage::RecordDataVersion => {
+                            if let Ok(current) = store.data_version() {
+                                last_data_version = current;
+                            }
+                        }
+                        ActorMessage::SubscribeExternalChanges(sub_tx) => {
+                            subscribers.push(sub_tx);
+                        }
+                    }
                 }
             })?;
 
         match init_rx.recv() {
-            Ok(Ok(())) => Ok(Self { tx }),
+            Ok(Ok(())) => Ok(Self { tx, db_path }),
             Ok(Err(err)) => Err(err),
             Err(_) => Err(CoreError::Validation(
                 "database actor thread terminated during startup".to_owned(),
@@ -69,10 +127,10 @@ impl DbActor {
         F: FnOnce(&mut Store) -> Result<T, CoreError> + Send + 'static,
     {
         let (reply_tx, reply_rx) = flume::bounded(1);
-        let send_res = self.tx.send(Box::new(move |store| {
+        let send_res = self.tx.send(ActorMessage::Execute(Box::new(move |store| {
             let outcome = op(store);
             let _ = reply_tx.send(outcome);
-        }));
+        })));
         if send_res.is_err() {
             let (err_tx, err_rx) = flume::bounded(1);
             let _ = err_tx.send(Err(CoreError::Validation(
@@ -81,6 +139,46 @@ impl DbActor {
             return err_rx;
         }
         reply_rx
+    }
+
+    /// Subscribes to external database commit notifications triggered when
+    /// `PRAGMA data_version` advances on the DB actor thread.
+    #[must_use]
+    pub fn subscribe_external_changes(&self) -> flume::Receiver<ExternalChangeEvent> {
+        let (sub_tx, sub_rx) = flume::unbounded();
+        let _ = self.tx.send(ActorMessage::SubscribeExternalChanges(sub_tx));
+        sub_rx
+    }
+
+    /// Queries SQLite's `PRAGMA data_version` on the DB actor thread. If another
+    /// connection has committed since the last check, updates the stored version,
+    /// broadcasts an `ExternalChangeEvent` to subscribers, and returns `Ok(true)`.
+    pub fn check_external_changes(&self) -> flume::Receiver<Result<bool, CoreError>> {
+        let (reply_tx, reply_rx) = flume::bounded(1);
+        let send_res = self.tx.send(ActorMessage::CheckExternalChanges {
+            reply_tx: Some(reply_tx),
+        });
+        if send_res.is_err() {
+            let (err_tx, err_rx) = flume::bounded(1);
+            let _ = err_tx.send(Err(CoreError::Validation(
+                "database actor thread is no longer running".to_owned(),
+            )));
+            return err_rx;
+        }
+        reply_rx
+    }
+
+    /// Fire-and-forget trigger used by the debounced filesystem watcher.
+    pub fn trigger_external_change_check(&self) {
+        let _ = self
+            .tx
+            .send(ActorMessage::CheckExternalChanges { reply_tx: None });
+    }
+
+    /// Records the current `PRAGMA data_version` without emitting an external change
+    /// event (used by manual refreshes to avoid redundant reloads).
+    pub fn record_data_version(&self) {
+        let _ = self.tx.send(ActorMessage::RecordDataVersion);
     }
 }
 

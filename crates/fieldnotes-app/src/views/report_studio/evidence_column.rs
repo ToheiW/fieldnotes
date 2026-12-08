@@ -5,7 +5,7 @@ use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::state::format_local_time_label;
+use crate::state::{McpSyncStatus, format_local_time_label};
 use crate::theme::{FontSize, Palette, Radius, Spacing, semantic_pill_colors};
 use crate::views::app_shell::AppShell;
 use crate::views::report_studio::collation_cards::{
@@ -18,6 +18,7 @@ pub fn render_evidence_column(shell: &AppShell, cx: &mut Context<AppShell>) -> i
     let collated = shell.state.report_studio.collated_evidence();
     let active_month = shell.state.active_month;
     let local_offset = shell.local_offset;
+    let mcp_sync = shell.state.mcp_sync.clone();
 
     v_flex()
         .flex_1()
@@ -33,13 +34,29 @@ pub fn render_evidence_column(shell: &AppShell, cx: &mut Context<AppShell>) -> i
         .child(match selected_student {
             None => v_flex()
                 .flex_1()
-                .items_center()
-                .justify_center()
+                .w_full()
+                .gap(Spacing::MD)
                 .child(
-                    div()
-                        .text_size(FontSize::SM)
-                        .text_color(Palette::text_muted())
-                        .child("Select a Student to review monthly Observations & Quotes."),
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(FontSize::SM)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(Palette::text_primary())
+                                .child("Evidence"),
+                        )
+                        .child(render_mcp_synced_pill(&mcp_sync, cx)),
+                )
+                .child(
+                    v_flex().flex_1().items_center().justify_center().child(
+                        div()
+                            .text_size(FontSize::SM)
+                            .text_color(Palette::text_muted())
+                            .child("Select a Student to review monthly Observations & Quotes."),
+                    ),
                 )
                 .into_any_element(),
             Some(student) => {
@@ -82,19 +99,25 @@ pub fn render_evidence_column(shell: &AppShell, cx: &mut Context<AppShell>) -> i
                                             .child(subtitle),
                                     ),
                             )
-                            .child(if student.pronouns.is_empty() {
-                                div().into_any_element()
-                            } else {
-                                div()
-                                    .px(Spacing::SM)
-                                    .py(px(2.0))
-                                    .rounded(Radius::PILL)
-                                    .bg(Palette::surface_subtle())
-                                    .text_size(FontSize::XS)
-                                    .text_color(Palette::text_secondary())
-                                    .child(student.pronouns)
-                                    .into_any_element()
-                            }),
+                            .child(
+                                h_flex()
+                                    .gap(Spacing::XS)
+                                    .items_center()
+                                    .child(if student.pronouns.is_empty() {
+                                        div().into_any_element()
+                                    } else {
+                                        div()
+                                            .px(Spacing::SM)
+                                            .py(px(2.0))
+                                            .rounded(Radius::PILL)
+                                            .bg(Palette::surface_subtle())
+                                            .text_size(FontSize::XS)
+                                            .text_color(Palette::text_secondary())
+                                            .child(student.pronouns)
+                                            .into_any_element()
+                                    })
+                                    .child(render_mcp_synced_pill(&mcp_sync, cx)),
+                            ),
                     )
                     .child(
                         v_flex()
@@ -147,6 +170,43 @@ pub fn render_evidence_column(shell: &AppShell, cx: &mut Context<AppShell>) -> i
                     .into_any_element()
             }
         })
+}
+
+fn render_mcp_synced_pill(
+    sync_status: &McpSyncStatus,
+    cx: &mut Context<AppShell>,
+) -> impl IntoElement {
+    let is_syncing = matches!(sync_status, McpSyncStatus::Syncing);
+    let dot_color = if is_syncing {
+        Palette::radar_low()
+    } else {
+        Palette::radar_good()
+    };
+    let label = sync_status.label();
+
+    Button::new("mcp-synced-pill")
+        .xsmall()
+        .ghost()
+        .child(
+            h_flex()
+                .gap(px(5.0))
+                .items_center()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(Radius::PILL)
+                .bg(Palette::accent_soft())
+                .child(div().size(px(6.0)).rounded(Radius::PILL).bg(dot_color))
+                .child(
+                    div()
+                        .text_size(FontSize::XS)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(Palette::accent())
+                        .child(label),
+                ),
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.reload_for_mcp_sync(cx);
+        }))
 }
 
 fn render_evidence_card(

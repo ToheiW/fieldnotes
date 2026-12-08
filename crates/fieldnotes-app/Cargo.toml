@@ -8,6 +8,7 @@ anyhow.workspace = true
 fieldnotes-core = { path = "../fieldnotes-core" }
 flume.workspace = true
 gpui-kit.workspace = true
+notify.workspace = true
 time.workspace = true
 
 [lints]

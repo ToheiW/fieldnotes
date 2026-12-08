@@ -55,6 +55,45 @@ pub struct ReportStudioStudentData {
     pub collation_groups: Vec<CollationGroup>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum McpSyncStatus {
+    #[default]
+    Synced,
+    Syncing,
+    SyncedAt(String),
+}
+
+impl McpSyncStatus {
+    pub fn mark_syncing(&mut self) {
+        *self = Self::Syncing;
+    }
+
+    pub fn mark_synced(&mut self, time_label: impl Into<String>) {
+        let label = time_label.into();
+        if label.trim().is_empty() {
+            *self = Self::Synced;
+        } else {
+            *self = Self::SyncedAt(label);
+        }
+    }
+
+    #[must_use]
+    pub fn label(&self) -> String {
+        match self {
+            Self::Synced => "MCP Synced".to_owned(),
+            Self::Syncing => "Syncing…".to_owned(),
+            Self::SyncedAt(at) => format!("MCP Synced · {at}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalReportConflict {
+    pub disk_draft_text: String,
+    pub disk_status: ReportStatus,
+    pub disk_updated_at: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ReportStudioState {
     pub selected_student_id: Option<StudentId>,
@@ -62,6 +101,8 @@ pub struct ReportStudioState {
     pub compare_prev_month: bool,
     pub draft_text: String,
     pub last_saved_text: String,
+    pub disk_updated_at: Option<String>,
+    pub external_conflict: Option<ExternalReportConflict>,
     pub auto_save_status: AutoSaveStatus,
     pub copied_feedback: bool,
     pub previous_report: Option<Report>,
@@ -93,6 +134,8 @@ impl ReportStudioState {
             .unwrap_or_default();
         self.draft_text.clone_from(&text);
         self.last_saved_text = text;
+        self.disk_updated_at = existing_report.map(|r| r.updated_at.clone());
+        self.external_conflict = None;
         self.auto_save_status = AutoSaveStatus::Idle;
         self.copied_feedback = false;
         self.previous_report = None;
@@ -106,8 +149,23 @@ impl ReportStudioState {
         self.selected_student_id = None;
         self.draft_text.clear();
         self.last_saved_text.clear();
+        self.disk_updated_at = None;
+        self.external_conflict = None;
         self.auto_save_status = AutoSaveStatus::Idle;
         self.copied_feedback = false;
+        self.previous_report = None;
+        self.student_evidence.clear();
+        self.collation_groups.clear();
+        self.expanded_duplicate_clusters.clear();
+        self.editing_progression_summary = None;
+    }
+
+    pub fn reset_for_month_change(&mut self) {
+        self.last_saved_text.clear();
+        self.draft_text.clear();
+        self.disk_updated_at = None;
+        self.external_conflict = None;
+        self.auto_save_status = AutoSaveStatus::Idle;
         self.previous_report = None;
         self.student_evidence.clear();
         self.collation_groups.clear();
@@ -131,11 +189,53 @@ impl ReportStudioState {
 
     pub fn mark_saved(&mut self, saved_text: &str) {
         self.last_saved_text = saved_text.to_owned();
+        self.external_conflict = None;
         if self.draft_text == saved_text {
             self.auto_save_status = AutoSaveStatus::Saved;
         } else {
             self.auto_save_status = AutoSaveStatus::Unsaved;
         }
+    }
+
+    pub fn mark_saved_report(&mut self, report: &Report) {
+        self.disk_updated_at = Some(report.updated_at.clone());
+        self.mark_saved(&report.draft_text);
+    }
+
+    /// Adopts the externally committed disk draft, clears the conflict banner and dirty flag,
+    /// and returns the adopted text so the UI can sync the editor buffer.
+    pub fn resolve_conflict_reload(&mut self) -> Option<String> {
+        let conflict = self.external_conflict.take()?;
+        self.draft_text.clone_from(&conflict.disk_draft_text);
+        self.last_saved_text = conflict.disk_draft_text;
+        self.disk_updated_at = if conflict.disk_updated_at.is_empty() {
+            None
+        } else {
+            Some(conflict.disk_updated_at)
+        };
+        self.auto_save_status = AutoSaveStatus::Saved;
+        Some(self.draft_text.clone())
+    }
+
+    /// Dismisses the conflict banner while preserving the teacher's unsaved buffer as dirty
+    /// so it will be persisted on the next save.
+    pub fn resolve_conflict_keep_mine(&mut self) {
+        let Some(conflict) = self.external_conflict.take() else {
+            return;
+        };
+        // Advance the acknowledged disk baseline so redundant reloads of the same
+        // external commit do not re-trigger the banner, while keeping `is_dirty()` true.
+        self.last_saved_text = conflict.disk_draft_text;
+        self.disk_updated_at = if conflict.disk_updated_at.is_empty() {
+            None
+        } else {
+            Some(conflict.disk_updated_at)
+        };
+        self.auto_save_status = if self.is_dirty() {
+            AutoSaveStatus::Unsaved
+        } else {
+            AutoSaveStatus::Saved
+        };
     }
 
     pub fn toggle_compare_prev_month(&mut self) {
@@ -173,9 +273,11 @@ impl ReportStudioState {
         partition_student_evidence(&self.student_evidence, &self.collation_groups)
     }
 
-    pub fn apply_student_data(&mut self, data: ReportStudioStudentData) {
+    /// Returns `true` if `self.draft_text` was updated from disk and the editor widget
+    /// should be synchronized with the new buffer.
+    pub fn apply_student_data(&mut self, data: ReportStudioStudentData) -> bool {
         if self.selected_student_id != Some(data.student_id) {
-            return;
+            return false;
         }
         self.previous_report = data.previous_report;
         self.student_evidence = data.evidence;
@@ -190,13 +292,11 @@ impl ReportStudioState {
         {
             self.editing_progression_summary = None;
         }
-        if !self.is_dirty() {
-            let text = data.report.map(|r| r.draft_text).unwrap_or_default();
-            self.draft_text.clone_from(&text);
-            self.last_saved_text = text;
-        }
+        self.reconcile_disk_report(data.report.as_ref())
     }
 
+    /// Returns `true` if `self.draft_text` changed (either because a new Student was
+    /// auto-selected or because a clean open draft was updated from disk).
     pub fn reconcile_with_snapshot(
         &mut self,
         roster: &[StudentWithCoverage],
@@ -207,24 +307,48 @@ impl ReportStudioState {
             .filter(|id| roster.iter().any(|entry| entry.student.id == *id));
 
         if let Some(selected_id) = valid_selection {
-            if !self.is_dirty() {
-                let text = reports
-                    .iter()
-                    .find(|r| r.student_id == selected_id)
-                    .map(|r| r.draft_text.clone())
-                    .unwrap_or_default();
-                self.draft_text.clone_from(&text);
-                self.last_saved_text = text;
-            }
-            false
+            let disk_report = reports.iter().find(|r| r.student_id == selected_id);
+            self.reconcile_disk_report(disk_report)
         } else if let Some(first) = roster.first() {
             let report = reports.iter().find(|r| r.student_id == first.student.id);
             self.select_student(first.student.id, report);
             true
         } else {
+            let had_text = !self.draft_text.is_empty();
             self.clear_selection();
-            false
+            had_text
         }
+    }
+
+    fn reconcile_disk_report(&mut self, disk_report: Option<&Report>) -> bool {
+        let disk_text = disk_report
+            .map(|r| r.draft_text.as_str())
+            .unwrap_or_default();
+        let disk_updated_at = disk_report.map(|r| r.updated_at.as_str());
+
+        if !self.is_dirty() {
+            let changed = self.draft_text != disk_text;
+            self.draft_text = disk_text.to_owned();
+            self.last_saved_text = disk_text.to_owned();
+            self.disk_updated_at = disk_updated_at.map(str::to_owned);
+            self.external_conflict = None;
+            return changed;
+        }
+
+        let disk_changed =
+            disk_text != self.last_saved_text || disk_updated_at != self.disk_updated_at.as_deref();
+        if disk_changed && disk_text != self.draft_text {
+            let (status, updated_at) = disk_report.map_or_else(
+                || (ReportStatus::Todo, String::new()),
+                |r| (r.status, r.updated_at.clone()),
+            );
+            self.external_conflict = Some(ExternalReportConflict {
+                disk_draft_text: disk_text.to_owned(),
+                disk_status: status,
+                disk_updated_at: updated_at,
+            });
+        }
+        false
     }
 
     #[must_use]

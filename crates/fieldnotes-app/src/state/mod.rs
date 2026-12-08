@@ -19,8 +19,9 @@ pub use quick_capture::{
     autocomplete_candidates,
 };
 pub use report_studio::{
-    AutoSaveStatus, CollatedEvidence, CollatedGroupView, ProgressionSummaryEdit, ReportStudioState,
-    ReportStudioStudentData, count_words, partition_student_evidence, progress_counts,
+    AutoSaveStatus, CollatedEvidence, CollatedGroupView, ExternalReportConflict, McpSyncStatus,
+    ProgressionSummaryEdit, ReportStudioState, ReportStudioStudentData, count_words,
+    partition_student_evidence, progress_counts,
 };
 pub use unsorted::{InboxTriageState, TriageDraftObservation, inbox_source_label};
 
@@ -77,6 +78,7 @@ pub struct AppState {
     pub quick_capture: QuickCaptureState,
     pub editing_observation: Option<ObservationEditState>,
     pub triaging_inbox: Option<InboxTriageState>,
+    pub mcp_sync: McpSyncStatus,
     pub status_error: Option<String>,
 }
 
@@ -109,11 +111,14 @@ impl AppState {
             quick_capture: QuickCaptureState::default(),
             editing_observation: None,
             triaging_inbox: None,
+            mcp_sync: McpSyncStatus::Synced,
             status_error: None,
         }
     }
 
-    pub fn apply_snapshot(&mut self, snapshot: WorkspaceSnapshot) {
+    /// Applies a loaded `WorkspaceSnapshot` and returns `true` if the open Report Studio
+    /// editor buffer changed from disk and needs to be synced into the UI input widget.
+    pub fn apply_snapshot(&mut self, snapshot: WorkspaceSnapshot) -> bool {
         self.classes = snapshot.classes;
         self.active_class_id = snapshot.active_class_id;
         self.students = snapshot.students;
@@ -123,7 +128,8 @@ impl AppState {
         self.coverage_radar = snapshot.coverage_radar;
         self.report_roster = snapshot.report_roster;
         self.reports = snapshot.reports;
-        self.report_studio
+        let editor_changed = self
+            .report_studio
             .reconcile_with_snapshot(&self.report_roster, &self.reports);
         if let Some(selected_id) = self.daily_log_filter.selected_student_id
             && !self.students.iter().any(|s| s.id == selected_id)
@@ -143,6 +149,7 @@ impl AppState {
             self.triaging_inbox = None;
         }
         self.status_error = None;
+        editor_changed
     }
 
     pub fn set_mode(&mut self, mode: AppMode) {
@@ -169,27 +176,13 @@ impl AppState {
     pub fn prev_month(&mut self) {
         self.active_month = self.active_month.prev();
         self.editing_observation = None;
-        self.report_studio.last_saved_text.clear();
-        self.report_studio.draft_text.clear();
-        self.report_studio.auto_save_status = AutoSaveStatus::Idle;
-        self.report_studio.previous_report = None;
-        self.report_studio.student_evidence.clear();
-        self.report_studio.collation_groups.clear();
-        self.report_studio.expanded_duplicate_clusters.clear();
-        self.report_studio.editing_progression_summary = None;
+        self.report_studio.reset_for_month_change();
     }
 
     pub fn next_month(&mut self) {
         self.active_month = self.active_month.next();
         self.editing_observation = None;
-        self.report_studio.last_saved_text.clear();
-        self.report_studio.draft_text.clear();
-        self.report_studio.auto_save_status = AutoSaveStatus::Idle;
-        self.report_studio.previous_report = None;
-        self.report_studio.student_evidence.clear();
-        self.report_studio.collation_groups.clear();
-        self.report_studio.expanded_duplicate_clusters.clear();
-        self.report_studio.editing_progression_summary = None;
+        self.report_studio.reset_for_month_change();
     }
 
     pub fn open_settings(&mut self, tab: SettingsTab) {
@@ -326,7 +319,7 @@ impl AppState {
         self.reports.iter().find(|r| r.student_id == id)
     }
 
-    pub fn apply_report_studio_student_data(&mut self, data: ReportStudioStudentData) {
-        self.report_studio.apply_student_data(data);
+    pub fn apply_report_studio_student_data(&mut self, data: ReportStudioStudentData) -> bool {
+        self.report_studio.apply_student_data(data)
     }
 }
