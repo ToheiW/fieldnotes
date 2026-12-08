@@ -1,6 +1,6 @@
 use fieldnotes_core::{
-    ClassId, CoreError, CreateClass, CreateObservation, ObservationFilter, Store, StudentId,
-    UpsertStudent, YearMonth,
+    ClassId, CoreError, CreateClass, CreateInboxItem, CreateObservation, InboxItemId,
+    InboxItemSource, ObservationFilter, Store, StudentId, UpsertStudent, YearMonth,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -156,6 +156,62 @@ pub fn tool_definitions() -> Value {
                 },
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "list_inbox_items",
+            "description": "List Unsorted Inbox Items for a Class. By default returns only unresolved items.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "class_id": {
+                        "type": "integer",
+                        "description": "Optional Class ID. Omit when exactly one active Class exists."
+                    },
+                    "include_resolved": {
+                        "type": "boolean",
+                        "description": "When true, include already-resolved Inbox Items."
+                    }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "create_inbox_item",
+            "description": "Create an Unsorted Inbox Item (source = 'mcp') for raw untriaged classroom text or voice transcripts.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "class_id": {
+                        "type": "integer",
+                        "description": "Optional Class ID. Omit when exactly one active Class exists."
+                    },
+                    "raw_text": {
+                        "type": "string",
+                        "description": "Raw untriaged note or transcript text."
+                    },
+                    "captured_at": {
+                        "type": ["string", "null"],
+                        "description": "Optional UTC RFC 3339 timestamp; defaults to now."
+                    }
+                },
+                "required": ["raw_text"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "resolve_inbox_item",
+            "description": "Mark an Unsorted Inbox Item as resolved (for example, after splitting it into Observations via create_observation).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "inbox_item_id": {
+                        "type": "integer",
+                        "description": "ID of the Inbox Item to mark resolved."
+                    }
+                },
+                "required": ["inbox_item_id"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -204,6 +260,25 @@ struct ListObservationsArgs {
     until: Option<String>,
     #[serde(default)]
     starred_only: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ListInboxItemsArgs {
+    class_id: Option<ClassId>,
+    #[serde(default)]
+    include_resolved: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateInboxItemArgs {
+    class_id: Option<ClassId>,
+    raw_text: String,
+    captured_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ResolveInboxItemArgs {
+    inbox_item_id: InboxItemId,
 }
 
 pub enum ToolDispatchOutcome {
@@ -318,6 +393,57 @@ pub fn dispatch_tool(store: &mut Store, name: &str, arguments: Value) -> ToolDis
             Err(err) => ToolDispatchOutcome::ProtocolError {
                 code: ERR_INVALID_PARAMS,
                 message: format!("invalid arguments for list_observations: {err}"),
+            },
+        },
+        "list_inbox_items" => match serde_json::from_value::<ListInboxItemsArgs>(args) {
+            Ok(parsed) => match store.resolve_class_id(parsed.class_id) {
+                Ok(class_id) => match store.list_inbox_items(class_id, parsed.include_resolved) {
+                    Ok(inbox_items) => ToolDispatchOutcome::Result(tool_result_ok(&json!({
+                        "class_id": class_id,
+                        "inbox_items": inbox_items
+                    }))),
+                    Err(err) => ToolDispatchOutcome::Result(core_error_to_tool_result(&err)),
+                },
+                Err(err) => ToolDispatchOutcome::Result(core_error_to_tool_result(&err)),
+            },
+            Err(err) => ToolDispatchOutcome::ProtocolError {
+                code: ERR_INVALID_PARAMS,
+                message: format!("invalid arguments for list_inbox_items: {err}"),
+            },
+        },
+        "create_inbox_item" => match serde_json::from_value::<CreateInboxItemArgs>(args) {
+            Ok(parsed) => match store.resolve_class_id(parsed.class_id) {
+                Ok(class_id) => {
+                    let input = CreateInboxItem {
+                        class_id,
+                        raw_text: parsed.raw_text,
+                        source: InboxItemSource::Mcp,
+                        captured_at: parsed.captured_at,
+                    };
+                    match store.create_inbox_item(&input) {
+                        Ok(inbox_item) => ToolDispatchOutcome::Result(tool_result_ok(&json!({
+                            "inbox_item": inbox_item
+                        }))),
+                        Err(err) => ToolDispatchOutcome::Result(core_error_to_tool_result(&err)),
+                    }
+                }
+                Err(err) => ToolDispatchOutcome::Result(core_error_to_tool_result(&err)),
+            },
+            Err(err) => ToolDispatchOutcome::ProtocolError {
+                code: ERR_INVALID_PARAMS,
+                message: format!("invalid arguments for create_inbox_item: {err}"),
+            },
+        },
+        "resolve_inbox_item" => match serde_json::from_value::<ResolveInboxItemArgs>(args) {
+            Ok(parsed) => match store.resolve_inbox_item(parsed.inbox_item_id) {
+                Ok(inbox_item) => ToolDispatchOutcome::Result(tool_result_ok(&json!({
+                    "inbox_item": inbox_item
+                }))),
+                Err(err) => ToolDispatchOutcome::Result(core_error_to_tool_result(&err)),
+            },
+            Err(err) => ToolDispatchOutcome::ProtocolError {
+                code: ERR_INVALID_PARAMS,
+                message: format!("invalid arguments for resolve_inbox_item: {err}"),
             },
         },
         unknown => ToolDispatchOutcome::ProtocolError {

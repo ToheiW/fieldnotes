@@ -59,6 +59,9 @@ fn initialize_notifications_ping_and_tools_list() {
             "upsert_students",
             "create_observation",
             "list_observations",
+            "list_inbox_items",
+            "create_inbox_item",
+            "resolve_inbox_item",
         ]
     );
 }
@@ -320,6 +323,113 @@ fn observation_tools_create_auto_tags_enforce_students_and_filter_lists() {
         1
     );
     assert_eq!(filtered_payload["observations"][0]["starred"], true);
+}
+
+#[test]
+fn inbox_item_tools_ingest_list_split_and_resolve() {
+    let mut server = McpServer::new(Store::open_in_memory().unwrap());
+
+    // Create sole active class + student.
+    let created = call_tool(
+        &mut server,
+        1,
+        "create_class",
+        json!({ "name": "N2", "academic_year": "2026-27" }),
+    );
+    assert_eq!(created["result"]["isError"], false);
+
+    let upserted = call_tool(
+        &mut server,
+        2,
+        "upsert_students",
+        json!({
+            "students": [{ "full_name": "Mia Lin", "short_name": "Mia" }]
+        }),
+    );
+    let upsert_payload: Value =
+        serde_json::from_str(upserted["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let mia_id = upsert_payload["students"][0]["id"].as_i64().unwrap();
+
+    // create_inbox_item with sole active class resolution and explicit captured_at.
+    let created_item = call_tool(
+        &mut server,
+        3,
+        "create_inbox_item",
+        json!({
+            "raw_text": "Voice transcript: Mia helped tidy the blocks after snack.",
+            "captured_at": "2026-04-12T10:15:00Z"
+        }),
+    );
+    assert_eq!(created_item["result"]["isError"], false);
+    let item_payload: Value = serde_json::from_str(
+        created_item["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let inbox_item_id = item_payload["inbox_item"]["id"].as_i64().unwrap();
+    assert_eq!(item_payload["inbox_item"]["source"], "mcp");
+    assert!(item_payload["inbox_item"]["resolved_at"].is_null());
+
+    // list_inbox_items returns the unresolved item.
+    let listed = call_tool(&mut server, 4, "list_inbox_items", json!({}));
+    assert_eq!(listed["result"]["isError"], false);
+    let list_payload: Value =
+        serde_json::from_str(listed["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(list_payload["inbox_items"].as_array().unwrap().len(), 1);
+
+    // Split via create_observation, then resolve_inbox_item.
+    let obs = call_tool(
+        &mut server,
+        5,
+        "create_observation",
+        json!({
+            "raw_text": "Mia helped tidy the blocks after snack.",
+            "student_ids": [mia_id],
+            "tags": ["Self-Help"]
+        }),
+    );
+    assert_eq!(obs["result"]["isError"], false);
+
+    let resolved = call_tool(
+        &mut server,
+        6,
+        "resolve_inbox_item",
+        json!({ "inbox_item_id": inbox_item_id }),
+    );
+    assert_eq!(resolved["result"]["isError"], false);
+    let resolved_payload: Value =
+        serde_json::from_str(resolved["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(resolved_payload["inbox_item"]["resolved_at"].is_string());
+
+    // Unresolved list is now empty; include_resolved=true still returns it.
+    let active_after = call_tool(&mut server, 7, "list_inbox_items", json!({}));
+    let active_payload: Value = serde_json::from_str(
+        active_after["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(active_payload["inbox_items"].as_array().unwrap().is_empty());
+
+    let all_after = call_tool(
+        &mut server,
+        8,
+        "list_inbox_items",
+        json!({ "include_resolved": true }),
+    );
+    let all_payload: Value =
+        serde_json::from_str(all_after["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(all_payload["inbox_items"].as_array().unwrap().len(), 1);
+
+    // Resolving a non-existent inbox_item_id returns tool isError: true.
+    let missing = call_tool(
+        &mut server,
+        9,
+        "resolve_inbox_item",
+        json!({ "inbox_item_id": 99999 }),
+    );
+    assert_eq!(missing["result"]["isError"], true);
 }
 
 fn call_tool(server: &mut McpServer, id: i64, name: &str, arguments: Value) -> Value {

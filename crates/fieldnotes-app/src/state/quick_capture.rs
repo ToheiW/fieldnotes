@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use fieldnotes_core::{
-    CaptureTrigger, ClassId, CoreError, CreateObservation, DomainTag, Student, StudentId,
-    active_capture_trigger, parse_quick_capture,
+    CaptureTrigger, ClassId, CoreError, CreateInboxItem, CreateObservation, DomainTag,
+    InboxItemSource, Student, StudentId, active_capture_trigger, parse_quick_capture,
 };
 use time::format_description::well_known::Rfc3339;
 use time::{Date, Duration, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
@@ -33,6 +33,12 @@ impl QuickCaptureDateChoice {
         utc.format(&Rfc3339)
             .map_err(|err| CoreError::TimeFormat(err.to_string()))
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuickCaptureSubmission {
+    Observation(CreateObservation),
+    InboxItem(CreateInboxItem),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -104,7 +110,10 @@ impl QuickCaptureState {
         self.error = Some(message.into());
     }
 
-    pub fn build_create_observation(
+    /// Builds either a `CreateObservation` (when at least one Student is attached
+    /// via `@mention` or quick-tap chip) or a `CreateInboxItem` (`source = quick_capture`)
+    /// when zero Students are attached.
+    pub fn build_submission(
         &self,
         class_id: ClassId,
         raw_input: &str,
@@ -112,8 +121,15 @@ impl QuickCaptureState {
         custom_date_input: &str,
         students: &[Student],
         now_local: OffsetDateTime,
-    ) -> Result<CreateObservation, CoreError> {
-        let parsed = parse_quick_capture(raw_input, students);
+    ) -> Result<QuickCaptureSubmission, CoreError> {
+        let trimmed_raw = raw_input.trim();
+        if trimmed_raw.is_empty() {
+            return Err(CoreError::Validation(
+                "Note text cannot be empty".to_owned(),
+            ));
+        }
+
+        let parsed = parse_quick_capture(trimmed_raw, students);
 
         let mut merged_students = Vec::new();
         let mut seen_students = HashSet::new();
@@ -128,10 +144,17 @@ impl QuickCaptureState {
             }
         }
 
+        let timestamp = self
+            .date_choice
+            .resolve_observed_at(custom_date_input, now_local)?;
+
         if merged_students.is_empty() {
-            return Err(CoreError::Validation(
-                "Tag at least one Student via @mention or quick-tap chip".to_owned(),
-            ));
+            return Ok(QuickCaptureSubmission::InboxItem(CreateInboxItem {
+                class_id,
+                raw_text: trimmed_raw.to_owned(),
+                source: InboxItemSource::QuickCapture,
+                captured_at: Some(timestamp),
+            }));
         }
 
         if parsed.clean_text.trim().is_empty() {
@@ -163,11 +186,7 @@ impl QuickCaptureState {
             }
         };
 
-        let observed_at = self
-            .date_choice
-            .resolve_observed_at(custom_date_input, now_local)?;
-
-        Ok(CreateObservation {
+        Ok(QuickCaptureSubmission::Observation(CreateObservation {
             class_id,
             raw_text: parsed.clean_text,
             student_ids: merged_students,
@@ -175,9 +194,33 @@ impl QuickCaptureState {
             is_milestone: self.is_milestone,
             starred: self.starred,
             context_text,
-            observed_at: Some(observed_at),
+            observed_at: Some(timestamp),
             tags: merged_tags,
-        })
+        }))
+    }
+
+    pub fn build_create_observation(
+        &self,
+        class_id: ClassId,
+        raw_input: &str,
+        context_input: &str,
+        custom_date_input: &str,
+        students: &[Student],
+        now_local: OffsetDateTime,
+    ) -> Result<CreateObservation, CoreError> {
+        match self.build_submission(
+            class_id,
+            raw_input,
+            context_input,
+            custom_date_input,
+            students,
+            now_local,
+        )? {
+            QuickCaptureSubmission::Observation(obs) => Ok(obs),
+            QuickCaptureSubmission::InboxItem(_) => Err(CoreError::Validation(
+                "Tag at least one Student via @mention or quick-tap chip".to_owned(),
+            )),
+        }
     }
 }
 

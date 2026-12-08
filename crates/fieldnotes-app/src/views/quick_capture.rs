@@ -27,6 +27,7 @@ pub fn render_quick_capture_modal(
     let date_choice = qc.date_choice;
     let error = qc.error.clone();
     let selected_ids = qc.selected_student_ids.clone();
+    let has_students = !selected_ids.is_empty() || !parsed.student_ids.is_empty();
 
     div()
         .id("quick-capture-backdrop")
@@ -160,7 +161,9 @@ pub fn render_quick_capture_modal(
                             div()
                                 .text_size(FontSize::XS)
                                 .text_color(Palette::text_muted())
-                                .child(if parsed.tag_names.is_empty() {
+                                .child(if !has_students {
+                                    "No student tagged — will save to Unsorted".to_owned()
+                                } else if parsed.tag_names.is_empty() {
                                     "Unknown #tags are created automatically".to_owned()
                                 } else {
                                     format!("Tags: {}", parsed.tag_names.join(", "))
@@ -183,7 +186,11 @@ pub fn render_quick_capture_modal(
                                     Button::new("qc-save-btn")
                                         .primary()
                                         .small()
-                                        .label("Save Observation")
+                                        .label(if has_students {
+                                            "Save Observation"
+                                        } else {
+                                            "Save to Unsorted"
+                                        })
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.submit_quick_capture(window, cx);
                                         })),

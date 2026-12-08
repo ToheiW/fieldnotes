@@ -13,9 +13,9 @@ pub use parser::{
 };
 pub use store::{DB_PATH_ENV, Store, resolve_db_path};
 pub use types::{
-    AppSettings, Class, ClassId, CoverageRadarEntry, CoverageStatus, CreateClass,
-    CreateObservation, CreateStudent, DomainTag, DomainTagId, GroupId, InboxItemId, Observation,
-    ObservationFilter, ObservationId, ReportId, Student, StudentId, UpdateClass, UpdateObservation,
-    UpdateStudent, UpsertStudent, YearMonth, normalize_date_or_timestamp, normalize_utc_rfc3339,
-    now_utc_rfc3339,
+    AppSettings, Class, ClassId, CoverageRadarEntry, CoverageStatus, CreateClass, CreateInboxItem,
+    CreateObservation, CreateStudent, DomainTag, DomainTagId, GroupId, InboxItem, InboxItemId,
+    InboxItemSource, Observation, ObservationFilter, ObservationId, ReportId, Student, StudentId,
+    UpdateClass, UpdateObservation, UpdateStudent, UpsertStudent, YearMonth,
+    normalize_date_or_timestamp, normalize_utc_rfc3339, now_utc_rfc3339,
 };

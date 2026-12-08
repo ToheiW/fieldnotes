@@ -4,13 +4,31 @@ use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::*;
 use time::OffsetDateTime;
 
-use crate::state::{SidebarFilter, group_observations_by_date};
+use crate::state::{DailyLogSection, SidebarFilter, group_observations_by_date};
 use crate::theme::{FontSize, Palette, Radius, Spacing, semantic_pill_colors};
 use crate::views::app_shell::AppShell;
 use crate::views::daily_log_sidebar::render_daily_log_sidebar;
 use crate::views::observation_card::render_observation_card;
+use crate::views::unsorted::render_unsorted_view;
 
 pub fn render_daily_log(shell: &AppShell, cx: &mut Context<AppShell>) -> impl IntoElement {
+    let section = shell.state.daily_log_section;
+    let main_pane = match section {
+        DailyLogSection::AllObservations => render_observations_feed(shell, cx).into_any_element(),
+        DailyLogSection::Unsorted => render_unsorted_view(shell, cx).into_any_element(),
+    };
+
+    h_flex()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .items_start()
+        .gap(Spacing::XL)
+        .child(render_daily_log_sidebar(shell, cx))
+        .child(main_pane)
+}
+
+fn render_observations_feed(shell: &AppShell, cx: &mut Context<AppShell>) -> impl IntoElement {
     let today_local = OffsetDateTime::now_utc()
         .to_offset(shell.local_offset)
         .date();
@@ -75,14 +93,7 @@ pub fn render_daily_log(shell: &AppShell, cx: &mut Context<AppShell>) -> impl In
         );
     }
 
-    h_flex()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .gap(Spacing::XL)
-        .items_start()
-        .child(render_daily_log_sidebar(shell, cx))
-        .child(feed_column)
+    feed_column
 }
 
 fn render_search_banner(

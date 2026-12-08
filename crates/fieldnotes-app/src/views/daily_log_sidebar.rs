@@ -4,18 +4,20 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::*;
 
-use crate::state::SidebarFilter;
+use crate::state::{DailyLogSection, SidebarFilter};
 use crate::theme::{FontSize, Palette, Radius, Spacing, semantic_pill_colors};
 use crate::views::app_shell::AppShell;
 
 pub fn render_daily_log_sidebar(shell: &AppShell, cx: &mut Context<AppShell>) -> impl IntoElement {
     let total_count = shell.state.observations.len();
+    let unresolved_count = shell.state.unresolved_inbox_count();
     let starred_count = shell
         .state
         .observations
         .iter()
         .filter(|o| o.starred)
         .count();
+    let active_section = shell.state.daily_log_section;
     let active_sidebar = shell.state.daily_log_filter.sidebar;
     let selected_student_id = shell.state.daily_log_filter.selected_student_id;
     let selected_tag_ids = shell.state.daily_log_filter.selected_tag_ids.clone();
@@ -52,8 +54,12 @@ pub fn render_daily_log_sidebar(shell: &AppShell, cx: &mut Context<AppShell>) ->
                     "sidebar-filter-all",
                     "All Observations",
                     total_count,
-                    active_sidebar == SidebarFilter::AllObservations,
+                    false,
+                    active_section == DailyLogSection::AllObservations
+                        && active_sidebar == SidebarFilter::AllObservations,
                     cx.listener(|this, _, window, cx| {
+                        this.state
+                            .set_daily_log_section(DailyLogSection::AllObservations);
                         this.state
                             .daily_log_filter
                             .set_sidebar(SidebarFilter::AllObservations);
@@ -65,11 +71,30 @@ pub fn render_daily_log_sidebar(shell: &AppShell, cx: &mut Context<AppShell>) ->
                     }),
                 ))
                 .child(sidebar_filter_row(
+                    "sidebar-unsorted-inbox",
+                    "Unsorted",
+                    unresolved_count,
+                    unresolved_count > 0,
+                    active_section == DailyLogSection::Unsorted,
+                    cx.listener(|this, _, window, cx| {
+                        this.state.set_daily_log_section(DailyLogSection::Unsorted);
+                        if this.state.search.is_active() {
+                            this.clear_search(window, cx);
+                        } else {
+                            cx.notify();
+                        }
+                    }),
+                ))
+                .child(sidebar_filter_row(
                     "sidebar-filter-starred",
                     "★ Starred",
                     starred_count,
-                    active_sidebar == SidebarFilter::Starred,
+                    false,
+                    active_section == DailyLogSection::AllObservations
+                        && active_sidebar == SidebarFilter::Starred,
                     cx.listener(|this, _, window, cx| {
+                        this.state
+                            .set_daily_log_section(DailyLogSection::AllObservations);
                         this.state
                             .daily_log_filter
                             .set_sidebar(SidebarFilter::Starred);
@@ -136,6 +161,8 @@ pub fn render_daily_log_sidebar(shell: &AppShell, cx: &mut Context<AppShell>) ->
                                 FontWeight::MEDIUM
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                this.state
+                                    .set_daily_log_section(DailyLogSection::AllObservations);
                                 this.state.daily_log_filter.toggle_tag(tag_id);
                                 if this.state.search.is_active() {
                                     this.clear_search(window, cx);
@@ -226,6 +253,8 @@ pub fn render_daily_log_sidebar(shell: &AppShell, cx: &mut Context<AppShell>) ->
                                 .items_center()
                                 .border_1()
                                 .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.state
+                                        .set_daily_log_section(DailyLogSection::AllObservations);
                                     this.state.daily_log_filter.toggle_student(student_id);
                                     if this.state.search.is_active() {
                                         this.clear_search(window, cx);
@@ -301,6 +330,7 @@ fn sidebar_filter_row(
     id: &'static str,
     label: &'static str,
     count: usize,
+    highlight_badge: bool,
     active: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
@@ -321,6 +351,27 @@ fn sidebar_filter_row(
         row = row.text_color(Palette::text_primary());
     }
 
+    let badge = if highlight_badge {
+        div()
+            .px(px(6.0))
+            .py(px(1.0))
+            .rounded(Radius::PILL)
+            .bg(Palette::milestone_bg())
+            .text_color(Palette::milestone_fg())
+            .text_size(FontSize::XS)
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(count.to_string())
+    } else {
+        div()
+            .text_size(FontSize::XS)
+            .text_color(if active {
+                Palette::accent()
+            } else {
+                Palette::text_muted()
+            })
+            .child(count.to_string())
+    };
+
     row.child(
         div()
             .text_size(FontSize::SM)
@@ -331,14 +382,5 @@ fn sidebar_filter_row(
             })
             .child(label),
     )
-    .child(
-        div()
-            .text_size(FontSize::XS)
-            .text_color(if active {
-                Palette::accent()
-            } else {
-                Palette::text_muted()
-            })
-            .child(count.to_string()),
-    )
+    .child(badge)
 }

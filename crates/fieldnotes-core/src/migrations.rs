@@ -20,6 +20,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "0002_observations",
         sql: include_str!("../migrations/0002_observations.sql"),
     },
+    Migration {
+        version: 3,
+        name: "0003_inbox_items",
+        sql: include_str!("../migrations/0003_inbox_items.sql"),
+    },
 ];
 
 pub fn apply_migrations(conn: &mut Connection) -> Result<(), CoreError> {

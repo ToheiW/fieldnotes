@@ -435,3 +435,159 @@ fn coverage_radar_sidebar_filters_and_search_view_model_state() {
     assert!(state.daily_log_filter.selected_student_id.is_none());
     assert!(!state.search.is_active());
 }
+
+#[test]
+fn quick_capture_zero_student_routes_to_inbox_and_unsorted_triage_view_model_splits_atomically() {
+    use fieldnotes_app::state::{DailyLogSection, QuickCaptureDateChoice, QuickCaptureSubmission};
+    use fieldnotes_core::{CreateInboxItem, InboxItemSource};
+    use time::{Date, Month, PrimitiveDateTime, Time};
+
+    let mut store = Store::open_in_memory().unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let mia = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Mia Lin".to_owned(),
+            short_name: "Mia".to_owned(),
+            nickname: None,
+            pronouns: "she/her".to_owned(),
+            avatar_color: "lavender".to_owned(),
+        })
+        .unwrap();
+    let leo = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Leo Chen".to_owned(),
+            short_name: "Leo C.".to_owned(),
+            nickname: None,
+            pronouns: "he/him".to_owned(),
+            avatar_color: "sky".to_owned(),
+        })
+        .unwrap();
+    let students = vec![mia.clone(), leo.clone()];
+
+    let now_utc = PrimitiveDateTime::new(
+        Date::from_calendar_date(2026, Month::April, 15).unwrap(),
+        Time::from_hms(10, 0, 0).unwrap(),
+    )
+    .assume_utc();
+
+    let mut state = AppState::new(YearMonth::new(2026, 4).unwrap());
+    state.open_quick_capture();
+
+    // Zero students -> routes to InboxItem(source = QuickCapture) instead of failing validation.
+    let submission = state
+        .quick_capture
+        .build_submission(
+            n2.id,
+            "Found a ladybug near the sandpit #Inquiry",
+            "",
+            "",
+            &students,
+            now_utc,
+        )
+        .unwrap();
+    let quick_inbox_input = match submission {
+        QuickCaptureSubmission::InboxItem(item) => item,
+        QuickCaptureSubmission::Observation(_) => {
+            panic!("expected InboxItem when zero students are attached")
+        }
+    };
+    assert_eq!(quick_inbox_input.source, InboxItemSource::QuickCapture);
+    assert_eq!(
+        quick_inbox_input.raw_text,
+        "Found a ladybug near the sandpit #Inquiry"
+    );
+    assert_eq!(
+        quick_inbox_input.captured_at.as_deref(),
+        Some("2026-04-15T10:00:00Z")
+    );
+
+    let quick_item = store.create_inbox_item(&quick_inbox_input).unwrap();
+    let paste_item = store
+        .create_inbox_item(&CreateInboxItem {
+            class_id: n2.id,
+            raw_text: "Mia poured her own water. Leo said 'The clouds are racing!'".to_owned(),
+            source: InboxItemSource::ManualPaste,
+            captured_at: Some("2026-04-15T11:00:00Z".to_owned()),
+        })
+        .unwrap();
+
+    let snap1 =
+        load_workspace_snapshot(&store, Some(n2.id), YearMonth::new(2026, 4).unwrap()).unwrap();
+    state.apply_snapshot(snap1);
+    assert_eq!(state.unresolved_inbox_count(), 2);
+    assert!(state.observations.is_empty());
+
+    // Switch to Unsorted section and begin triaging the pasted dump into 2 Observations.
+    state.set_daily_log_section(DailyLogSection::Unsorted);
+    assert_eq!(state.daily_log_section, DailyLogSection::Unsorted);
+
+    state.begin_triage_inbox_item(&paste_item, "2026-04-15");
+    {
+        let triage = state.triaging_inbox.as_mut().unwrap();
+        assert_eq!(triage.inbox_item_id, paste_item.id);
+        assert_eq!(triage.drafts.len(), 1);
+
+        // Configure split #1 (Mia, Milestone, Self-Help, Yesterday).
+        let d0 = triage.active_draft_mut();
+        d0.raw_text = "Poured her own water without spilling.".to_owned();
+        d0.toggle_student(mia.id);
+        d0.toggle_tag("Self-Help");
+        d0.is_milestone = true;
+        d0.context_text = "Snack Table".to_owned();
+        d0.date_choice = QuickCaptureDateChoice::Yesterday;
+
+        // Add split #2 (Leo, Quote, Starred, Custom date, @mention in text).
+        triage.add_split("2026-04-15");
+        assert_eq!(triage.drafts.len(), 2);
+        assert_eq!(triage.active_draft_index, 1);
+        let d1 = triage.active_draft_mut();
+        d1.raw_text = "@\"Leo C.\" \"The clouds are racing!\" #Language".to_owned();
+        d1.is_quote = true;
+        d1.starred = true;
+        d1.date_choice = QuickCaptureDateChoice::Custom;
+        d1.custom_date = "2026-04-12".to_owned();
+    }
+
+    let payloads = state
+        .triaging_inbox
+        .as_ref()
+        .unwrap()
+        .build_observations(n2.id, &students, now_utc)
+        .unwrap();
+    assert_eq!(payloads.len(), 2);
+    assert_eq!(payloads[0].student_ids, vec![mia.id]);
+    assert_eq!(
+        payloads[0].observed_at.as_deref(),
+        Some("2026-04-14T10:00:00Z")
+    );
+    assert!(payloads[0].is_milestone);
+    assert_eq!(payloads[1].student_ids, vec![leo.id]);
+    assert_eq!(payloads[1].raw_text, "\"The clouds are racing!\"");
+    assert_eq!(
+        payloads[1].observed_at.as_deref(),
+        Some("2026-04-12T12:00:00Z")
+    );
+    assert!(payloads[1].is_quote);
+    assert!(payloads[1].starred);
+    assert_eq!(payloads[1].tags, vec!["Language"]);
+
+    let (resolved, created) = store.triage_inbox_item(paste_item.id, &payloads).unwrap();
+    assert!(resolved.resolved_at.is_some());
+    assert_eq!(created.len(), 2);
+
+    // Dismissing the quick capture item drops unresolved count to 0.
+    store.resolve_inbox_item(quick_item.id).unwrap();
+
+    let snap2 =
+        load_workspace_snapshot(&store, Some(n2.id), YearMonth::new(2026, 4).unwrap()).unwrap();
+    state.apply_snapshot(snap2);
+    assert_eq!(state.unresolved_inbox_count(), 0);
+    assert_eq!(state.observations.len(), 2);
+}

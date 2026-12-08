@@ -320,6 +320,58 @@ pub struct ObservationFilter {
     pub search_query: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxItemSource {
+    QuickCapture,
+    ManualPaste,
+    Mcp,
+}
+
+impl InboxItemSource {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::QuickCapture => "quick_capture",
+            Self::ManualPaste => "manual_paste",
+            Self::Mcp => "mcp",
+        }
+    }
+}
+
+impl FromStr for InboxItemSource {
+    type Err = CoreError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "quick_capture" => Ok(Self::QuickCapture),
+            "manual_paste" => Ok(Self::ManualPaste),
+            "mcp" => Ok(Self::Mcp),
+            other => Err(CoreError::Validation(format!(
+                "invalid inbox item source '{other}'"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxItem {
+    pub id: InboxItemId,
+    pub class_id: ClassId,
+    pub raw_text: String,
+    pub source: InboxItemSource,
+    pub captured_at: String,
+    pub resolved_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateInboxItem {
+    pub class_id: ClassId,
+    pub raw_text: String,
+    pub source: InboxItemSource,
+    pub captured_at: Option<String>,
+}
+
 impl Default for ObservationFilter {
     fn default() -> Self {
         Self {

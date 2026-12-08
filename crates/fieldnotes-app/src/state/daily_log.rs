@@ -2,6 +2,13 @@ use fieldnotes_core::{Observation, ObservationId, StudentId};
 use time::format_description::well_known::Rfc3339;
 use time::{Date, Month, OffsetDateTime, UtcOffset};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DailyLogSection {
+    #[default]
+    AllObservations,
+    Unsorted,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DailyLogDateGroup {
     pub date: Date,
