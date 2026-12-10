@@ -6,22 +6,43 @@ use fieldnotes_core::{CreateClass, CreateStudent, Store, YearMonth};
 
 #[test]
 fn pure_view_model_handles_mode_month_class_and_settings_transitions() {
-    let mut state = AppState::new(YearMonth::new(2026, 4).unwrap());
+    let april = YearMonth::new(2026, 4).unwrap();
+    let mut state = AppState::new(april);
+    assert!(!state.initial_loaded);
     assert_eq!(state.mode, AppMode::DailyLog);
+    assert_eq!(state.current_month, april);
     assert_eq!(state.active_month.to_string(), "2026-04");
+    assert!(!state.class_menu_open);
     assert!(!state.settings_open);
 
+    // Class switcher menu toggles and auto-closes across navigation and overlays.
+    state.toggle_class_menu();
+    assert!(state.class_menu_open);
     state.set_mode(AppMode::ReportStudio);
     assert_eq!(state.mode, AppMode::ReportStudio);
+    assert!(!state.class_menu_open);
 
+    state.toggle_class_menu();
+    assert!(state.class_menu_open);
     state.prev_month();
     assert_eq!(state.active_month.to_string(), "2026-03");
+    assert_eq!(state.current_month, april);
+    assert!(!state.class_menu_open);
+
     state.next_month();
     state.next_month();
     assert_eq!(state.active_month.to_string(), "2026-05");
+    assert_ne!(state.active_month, state.current_month);
 
+    state.toggle_class_menu();
+    state.jump_to_current_month();
+    assert_eq!(state.active_month, april);
+    assert!(!state.class_menu_open);
+
+    state.toggle_class_menu();
     state.open_settings(SettingsTab::Students);
     assert!(state.settings_open);
+    assert!(!state.class_menu_open);
     assert_eq!(state.settings_tab, SettingsTab::Students);
 
     state.set_settings_tab(SettingsTab::Preferences);
@@ -29,6 +50,25 @@ fn pure_view_model_handles_mode_month_class_and_settings_transitions() {
 
     state.close_settings();
     assert!(!state.settings_open);
+
+    state.toggle_class_menu();
+    state.open_quick_capture();
+    assert!(state.quick_capture.open);
+    assert!(!state.class_menu_open);
+    state.close_quick_capture();
+
+    state.toggle_class_menu();
+    assert!(state.class_menu_open);
+    state.close_class_menu();
+    assert!(!state.class_menu_open);
+
+    // Initial load errors flip initial_loaded so the error banner surfaces instead of infinite loading.
+    state.set_error("Failed to open database");
+    assert!(state.initial_loaded);
+    assert_eq!(
+        state.status_error.as_deref(),
+        Some("Failed to open database")
+    );
 }
 
 #[test]
@@ -82,7 +122,9 @@ fn db_actor_executes_off_thread_wal_roundtrips_and_detects_external_writes() {
         .unwrap();
 
     let mut state = AppState::new(YearMonth::new(2026, 4).unwrap());
+    assert!(!state.initial_loaded);
     state.apply_snapshot(snapshot);
+    assert!(state.initial_loaded);
     assert_eq!(state.active_class_id, Some(class.id));
     assert_eq!(state.active_students().len(), 1);
     assert_eq!(state.settings.coverage_radar_target, 3);
@@ -428,10 +470,13 @@ fn coverage_radar_sidebar_filters_and_search_view_model_state() {
             .any(|o| o.id == obs_mia_unstarred_inquiry.id)
     );
 
-    // Switching Class clears student selection and active search.
+    // Switching Class clears student selection, active search, and closes class menu.
     state.daily_log_filter.toggle_student(mia.id);
     state.search.set_query("blocks");
+    state.toggle_class_menu();
+    assert!(state.class_menu_open);
     state.select_class(k1.id);
+    assert!(!state.class_menu_open);
     assert!(state.daily_log_filter.selected_student_id.is_none());
     assert!(!state.search.is_active());
 }
@@ -1110,4 +1155,353 @@ fn quick_capture_autocomplete_index_cycles_and_inbox_source_label_avoids_dump() 
         inbox_source_label(InboxItemSource::ManualPaste),
         "Manual Paste"
     );
+}
+
+#[test]
+fn confirming_delete_observation_id_lifecycle_clears_across_transitions_and_deletes() {
+    use fieldnotes_app::state::DailyLogSection;
+    use fieldnotes_core::CreateObservation;
+
+    let mut store = Store::open_in_memory().unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let k1 = store
+        .create_class(&CreateClass {
+            name: "K1".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let mia = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Mia Lin".to_owned(),
+            short_name: "Mia".to_owned(),
+            nickname: None,
+            pronouns: "she/her".to_owned(),
+            avatar_color: "lavender".to_owned(),
+        })
+        .unwrap();
+    let obs = store
+        .create_observation(&CreateObservation {
+            class_id: n2.id,
+            raw_text: "Mia painted a rainbow.".to_owned(),
+            student_ids: vec![mia.id],
+            is_quote: false,
+            is_milestone: false,
+            starred: false,
+            context_text: None,
+            observed_at: Some("2026-04-12T09:00:00Z".to_owned()),
+            tags: vec![],
+        })
+        .unwrap();
+
+    let april = YearMonth::new(2026, 4).unwrap();
+    let mut state = AppState::new(april);
+    let snap = load_workspace_snapshot(&store, Some(n2.id), april).unwrap();
+    state.apply_snapshot(snap);
+    assert!(state.confirming_delete_observation_id.is_none());
+
+    // Request and cancel delete.
+    state.request_delete_observation(obs.id);
+    assert_eq!(state.confirming_delete_observation_id, Some(obs.id));
+    state.cancel_delete_observation();
+    assert!(state.confirming_delete_observation_id.is_none());
+
+    // Cleared on begin_edit_observation.
+    state.request_delete_observation(obs.id);
+    state.begin_edit_observation(&obs);
+    assert!(state.confirming_delete_observation_id.is_none());
+    state.cancel_edit_observation();
+
+    // Cleared on open_settings and open_quick_capture.
+    state.request_delete_observation(obs.id);
+    state.open_settings(SettingsTab::Classes);
+    assert!(state.confirming_delete_observation_id.is_none());
+    state.close_settings();
+
+    state.request_delete_observation(obs.id);
+    state.open_quick_capture();
+    assert!(state.confirming_delete_observation_id.is_none());
+    state.close_quick_capture();
+
+    // Cleared on month transitions.
+    state.request_delete_observation(obs.id);
+    state.prev_month();
+    assert!(state.confirming_delete_observation_id.is_none());
+
+    state.request_delete_observation(obs.id);
+    state.next_month();
+    assert!(state.confirming_delete_observation_id.is_none());
+
+    state.next_month();
+    state.request_delete_observation(obs.id);
+    state.jump_to_current_month();
+    assert!(state.confirming_delete_observation_id.is_none());
+
+    // Cleared on section/mode switches and select_class.
+    state.request_delete_observation(obs.id);
+    state.set_daily_log_section(DailyLogSection::Unsorted);
+    assert!(state.confirming_delete_observation_id.is_none());
+    state.set_daily_log_section(DailyLogSection::AllObservations);
+
+    state.request_delete_observation(obs.id);
+    state.set_mode(AppMode::ReportStudio);
+    assert!(state.confirming_delete_observation_id.is_none());
+    state.set_mode(AppMode::DailyLog);
+
+    state.request_delete_observation(obs.id);
+    state.select_class(k1.id);
+    assert!(state.confirming_delete_observation_id.is_none());
+
+    // Pruned by apply_snapshot once the observation is deleted.
+    state.select_class(n2.id);
+    let snap_before = load_workspace_snapshot(&store, Some(n2.id), april).unwrap();
+    state.apply_snapshot(snap_before);
+    state.request_delete_observation(obs.id);
+    assert_eq!(state.confirming_delete_observation_id, Some(obs.id));
+
+    store.delete_observation(obs.id).unwrap();
+    let snap_after = load_workspace_snapshot(&store, Some(n2.id), april).unwrap();
+    state.apply_snapshot(snap_after);
+    assert!(state.confirming_delete_observation_id.is_none());
+}
+
+#[test]
+fn quick_capture_error_clearing_and_domain_tag_preview_helpers() {
+    use fieldnotes_app::state::QuickCaptureState;
+
+    let store = Store::open_in_memory().unwrap();
+    let existing_tags = store.list_domain_tags().unwrap();
+
+    let mut qc = QuickCaptureState::default();
+    qc.open();
+    qc.set_error("Note text cannot be empty");
+    assert_eq!(qc.error.as_deref(), Some("Note text cannot be empty"));
+    qc.clear_error();
+    assert!(qc.error.is_none());
+
+    // Toggle Domain Tags case-insensitively and merge with inline #tags without duplicates.
+    qc.toggle_tag("Social");
+    assert_eq!(qc.selected_tag_names, vec!["Social"]);
+    qc.toggle_tag("social");
+    assert!(qc.selected_tag_names.is_empty());
+
+    qc.toggle_tag("Social");
+    let parsed_tags = vec![
+        "social".to_owned(),
+        "Block Play".to_owned(),
+        "block play".to_owned(),
+        "Inquiry".to_owned(),
+        "Gardening".to_owned(),
+        "  ".to_owned(),
+    ];
+    assert_eq!(
+        qc.merged_tag_names(&parsed_tags),
+        vec!["Social", "Block Play", "Inquiry", "Gardening"]
+    );
+
+    // Only inline #tags absent from existing_tags appear as auto-create preview pills.
+    assert_eq!(
+        QuickCaptureState::unknown_parsed_tags(&parsed_tags, &existing_tags),
+        vec!["Block Play", "Gardening"]
+    );
+}
+
+#[test]
+fn confirming_dismiss_inbox_id_lifecycle_and_triage_readiness_helpers() {
+    use fieldnotes_app::state::DailyLogSection;
+    use fieldnotes_core::{CreateInboxItem, InboxItemSource};
+
+    let mut store = Store::open_in_memory().unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let k1 = store
+        .create_class(&CreateClass {
+            name: "K1".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let mia = store
+        .create_student(&CreateStudent {
+            class_id: n2.id,
+            full_name: "Mia Lin".to_owned(),
+            short_name: "Mia".to_owned(),
+            nickname: None,
+            pronouns: "she/her".to_owned(),
+            avatar_color: "lavender".to_owned(),
+        })
+        .unwrap();
+    let students = vec![mia.clone()];
+
+    let item = store
+        .create_inbox_item(&CreateInboxItem {
+            class_id: n2.id,
+            raw_text: "Shared blocks during free play.".to_owned(),
+            source: InboxItemSource::ManualPaste,
+            captured_at: Some("2026-04-15T10:00:00Z".to_owned()),
+        })
+        .unwrap();
+
+    let april = YearMonth::new(2026, 4).unwrap();
+    let mut state = AppState::new(april);
+    let snap = load_workspace_snapshot(&store, Some(n2.id), april).unwrap();
+    state.apply_snapshot(snap);
+    state.set_daily_log_section(DailyLogSection::Unsorted);
+    assert!(state.confirming_dismiss_inbox_id.is_none());
+
+    // Request and cancel inline dismiss confirmation.
+    state.request_dismiss_inbox_item(item.id);
+    assert_eq!(state.confirming_dismiss_inbox_id, Some(item.id));
+    state.cancel_dismiss_inbox_item();
+    assert!(state.confirming_dismiss_inbox_id.is_none());
+
+    // Cleared on begin_triage_inbox_item.
+    state.request_dismiss_inbox_item(item.id);
+    state.begin_triage_inbox_item(&item, "2026-04-15");
+    assert!(state.confirming_dismiss_inbox_id.is_none());
+
+    // Triage readiness + error clearing checks.
+    {
+        let triage = state.triaging_inbox.as_mut().unwrap();
+        // Initial text has no Student -> not ready.
+        assert!(!triage.is_draft_ready(0, "Shared blocks during free play.", &students));
+        // Live @mention without observation text -> still not ready.
+        assert!(!triage.is_draft_ready(0, "@Mia", &students));
+        // Live @mention with observation text -> ready immediately.
+        assert!(triage.is_draft_ready(0, "@Mia shared blocks during free play.", &students));
+
+        // Selecting a Student chip makes stored text ready; add a second empty split.
+        triage.active_draft_mut().unwrap().toggle_student(mia.id);
+        assert!(triage.is_draft_ready(0, "Shared blocks during free play.", &students));
+
+        triage.add_split("2026-04-15");
+        assert_eq!(triage.active_draft_index, 1);
+        // Split 0 stays ready via stored text while active split 1 uses live text.
+        assert!(triage.is_draft_ready(0, "", &students));
+        assert!(!triage.is_draft_ready(1, "", &students));
+        assert!(triage.is_draft_ready(1, "@Mia stacked cups.", &students));
+
+        triage.set_error("Observation #2: attach at least one Student");
+        assert!(triage.error.is_some());
+        triage.select_draft(0);
+        assert!(triage.error.is_none());
+        triage.set_error("Temporary error");
+        triage.clear_error();
+        assert!(triage.error.is_none());
+    }
+    state.cancel_triage_inbox_item();
+
+    // Cleared on open_settings, open_quick_capture, leaving Unsorted, set_mode, and select_class.
+    state.request_dismiss_inbox_item(item.id);
+    state.open_settings(SettingsTab::Classes);
+    assert!(state.confirming_dismiss_inbox_id.is_none());
+    state.close_settings();
+
+    state.request_dismiss_inbox_item(item.id);
+    state.open_quick_capture();
+    assert!(state.confirming_dismiss_inbox_id.is_none());
+    state.close_quick_capture();
+
+    state.request_dismiss_inbox_item(item.id);
+    state.set_daily_log_section(DailyLogSection::AllObservations);
+    assert!(state.confirming_dismiss_inbox_id.is_none());
+    state.set_daily_log_section(DailyLogSection::Unsorted);
+
+    state.request_dismiss_inbox_item(item.id);
+    state.set_mode(AppMode::ReportStudio);
+    assert!(state.confirming_dismiss_inbox_id.is_none());
+    state.set_mode(AppMode::DailyLog);
+
+    state.request_dismiss_inbox_item(item.id);
+    state.select_class(k1.id);
+    assert!(state.confirming_dismiss_inbox_id.is_none());
+
+    // Pruned by apply_snapshot once the Inbox Item is resolved.
+    state.select_class(n2.id);
+    let snap_before = load_workspace_snapshot(&store, Some(n2.id), april).unwrap();
+    state.apply_snapshot(snap_before);
+    state.request_dismiss_inbox_item(item.id);
+    assert_eq!(state.confirming_dismiss_inbox_id, Some(item.id));
+
+    store.resolve_inbox_item(item.id).unwrap();
+    let snap_after = load_workspace_snapshot(&store, Some(n2.id), april).unwrap();
+    state.apply_snapshot(snap_after);
+    assert!(state.confirming_dismiss_inbox_id.is_none());
+}
+
+#[test]
+fn confirming_delete_tag_id_lifecycle() {
+    let mut store = Store::open_in_memory().unwrap();
+    let n2 = store
+        .create_class(&CreateClass {
+            name: "N2".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let k1 = store
+        .create_class(&CreateClass {
+            name: "K1".to_owned(),
+            academic_year: "2026-27".to_owned(),
+        })
+        .unwrap();
+    let tag = store.create_domain_tag("Block Play", "sage").unwrap();
+
+    let april = YearMonth::new(2026, 4).unwrap();
+    let mut state = AppState::new(april);
+    let snap = load_workspace_snapshot(&store, Some(n2.id), april).unwrap();
+    state.apply_snapshot(snap);
+    assert!(state.confirming_delete_tag_id.is_none());
+
+    // Arm and cancel inline Domain Tag delete confirmation.
+    state.open_settings(SettingsTab::DomainTags);
+    state.request_delete_tag(tag.id);
+    assert_eq!(state.confirming_delete_tag_id, Some(tag.id));
+    state.cancel_delete_tag();
+    assert!(state.confirming_delete_tag_id.is_none());
+
+    // Cleared on set_settings_tab.
+    state.request_delete_tag(tag.id);
+    state.set_settings_tab(SettingsTab::Classes);
+    assert!(state.confirming_delete_tag_id.is_none());
+
+    // Cleared on close_settings.
+    state.set_settings_tab(SettingsTab::DomainTags);
+    state.request_delete_tag(tag.id);
+    state.close_settings();
+    assert!(state.confirming_delete_tag_id.is_none());
+
+    // Cleared on open_settings, open_quick_capture, and select_class.
+    state.request_delete_tag(tag.id);
+    state.open_settings(SettingsTab::DomainTags);
+    assert!(state.confirming_delete_tag_id.is_none());
+
+    state.request_delete_tag(tag.id);
+    state.open_quick_capture();
+    assert!(state.confirming_delete_tag_id.is_none());
+    state.close_quick_capture();
+
+    state.open_settings(SettingsTab::DomainTags);
+    state.request_delete_tag(tag.id);
+    state.select_class(k1.id);
+    assert!(state.confirming_delete_tag_id.is_none());
+
+    // Preserved by apply_snapshot while tag still exists, then pruned once deleted.
+    state.select_class(n2.id);
+    state.request_delete_tag(tag.id);
+    let snap_still_present = load_workspace_snapshot(&store, Some(n2.id), april).unwrap();
+    state.apply_snapshot(snap_still_present);
+    assert_eq!(state.confirming_delete_tag_id, Some(tag.id));
+
+    store.delete_domain_tag(tag.id).unwrap();
+    let snap_after_delete = load_workspace_snapshot(&store, Some(n2.id), april).unwrap();
+    state.apply_snapshot(snap_after_delete);
+    assert!(state.confirming_delete_tag_id.is_none());
 }

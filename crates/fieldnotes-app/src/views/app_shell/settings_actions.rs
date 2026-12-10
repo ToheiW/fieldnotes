@@ -64,9 +64,11 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         self.state.editing_student_id = Some(student.id);
+        self.state.clear_error();
         self.student_avatar_color = student.avatar_color.clone();
         self.student_full_name_input.update(cx, |i, cx| {
-            i.set_value(student.full_name.clone(), window, cx)
+            i.set_value(student.full_name.clone(), window, cx);
+            i.focus(window, cx);
         });
         self.student_short_name_input.update(cx, |i, cx| {
             i.set_value(student.short_name.clone(), window, cx)
@@ -168,9 +170,13 @@ impl AppShell {
 
     pub fn begin_edit_tag(&mut self, tag: &DomainTag, window: &mut Window, cx: &mut Context<Self>) {
         self.state.editing_tag_id = Some(tag.id);
+        self.state.cancel_delete_tag();
+        self.state.clear_error();
         self.tag_color_token = tag.color_token.clone();
-        self.tag_name_input
-            .update(cx, |i, cx| i.set_value(tag.name.clone(), window, cx));
+        self.tag_name_input.update(cx, |i, cx| {
+            i.set_value(tag.name.clone(), window, cx);
+            i.focus(window, cx);
+        });
         cx.notify();
     }
 
@@ -222,7 +228,26 @@ impl AppShell {
             store.delete_domain_tag(id)?;
             load_workspace_snapshot(store, preferred, month)
         });
-        self.apply_snapshot_reply(reply_rx, cx);
+        cx.spawn(async move |weak, cx| {
+            if let Ok(result) = reply_rx.recv_async().await {
+                let _ = weak.update(cx, |this, cx| {
+                    match result {
+                        Ok(snapshot) => {
+                            if this.state.confirming_delete_tag_id == Some(id) {
+                                this.state.cancel_delete_tag();
+                            }
+                            if this.state.editing_tag_id == Some(id) {
+                                this.pending_reset_tag_form = true;
+                            }
+                            this.apply_workspace_snapshot(snapshot, cx);
+                        }
+                        Err(err) => this.state.set_error(err.to_string()),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     pub fn update_coverage_target(&mut self, target: u32, cx: &mut Context<Self>) {

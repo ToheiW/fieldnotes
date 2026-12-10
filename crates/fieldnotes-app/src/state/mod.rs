@@ -1,6 +1,7 @@
 pub mod app_state;
 pub mod daily_log;
 pub mod filters;
+pub mod motion;
 pub mod quick_capture;
 pub mod report_studio;
 pub mod unsorted;
@@ -11,6 +12,7 @@ pub use daily_log::{
     format_local_time_label, group_observations_by_date,
 };
 pub use filters::{DailyLogFilterState, SearchState, SidebarFilter};
+pub use motion::{AnimatedFloat, EasingCurve, MotionState, parse_macos_reduce_motion_output};
 pub use quick_capture::{
     AutocompleteSuggestions, QuickCaptureDateChoice, QuickCaptureState, QuickCaptureSubmission,
     autocomplete_candidates,

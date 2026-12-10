@@ -28,8 +28,10 @@ impl AppShell {
     ) {
         self.state.clear_error();
         self.state.begin_edit_observation(obs);
-        self.edit_obs_text_input
-            .update(cx, |i, cx| i.set_value(obs.raw_text.clone(), window, cx));
+        self.edit_obs_text_input.update(cx, |i, cx| {
+            i.set_value(obs.raw_text.clone(), window, cx);
+            i.focus(window, cx);
+        });
         self.edit_obs_context_input.update(cx, |i, cx| {
             i.set_value(obs.context_text.clone().unwrap_or_default(), window, cx)
         });
@@ -109,6 +111,22 @@ impl AppShell {
         {
             self.state.cancel_edit_observation();
         }
-        self.apply_snapshot_reply(reply_rx, cx);
+        cx.spawn(async move |weak, cx| {
+            if let Ok(result) = reply_rx.recv_async().await {
+                let _ = weak.update(cx, |this, cx| {
+                    match result {
+                        Ok(snapshot) => {
+                            if this.state.confirming_delete_observation_id == Some(id) {
+                                this.state.cancel_delete_observation();
+                            }
+                            this.apply_workspace_snapshot(snapshot, cx);
+                        }
+                        Err(err) => this.state.set_error(err.to_string()),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 }

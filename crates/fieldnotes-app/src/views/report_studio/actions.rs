@@ -298,8 +298,10 @@ impl AppShell {
             .report_studio
             .begin_edit_progression_summary(group);
         let initial = group.summary_text.clone().unwrap_or_default();
-        self.progression_summary_input
-            .update(cx, |input, cx| input.set_value(initial, window, cx));
+        self.progression_summary_input.update(cx, |input, cx| {
+            input.set_value(initial, window, cx);
+            input.focus(window, cx);
+        });
         cx.notify();
     }
 

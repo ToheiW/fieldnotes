@@ -19,7 +19,7 @@ pub fn render_report_studio(shell: &AppShell, cx: &mut Context<AppShell>) -> imp
         .min_h_0()
         .w_full()
         .gap(Spacing::LG)
-        .items_start()
+        .items_stretch()
         .child(render_roster_column(shell, cx))
         .child(render_evidence_column(shell, cx))
         .child(render_editor_column(shell, cx))

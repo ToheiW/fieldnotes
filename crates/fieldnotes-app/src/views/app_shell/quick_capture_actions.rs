@@ -33,6 +33,7 @@ impl AppShell {
         let current = self.quick_capture_text_input.read(cx).value().to_string();
         let next = apply_student_completion(&current, student);
         self.state.quick_capture.reset_autocomplete_index();
+        self.state.quick_capture.clear_error();
         self.quick_capture_text_input.update(cx, |i, cx| {
             i.set_value(next, window, cx);
             i.focus(window, cx);
@@ -49,6 +50,7 @@ impl AppShell {
         let current = self.quick_capture_text_input.read(cx).value().to_string();
         let next = apply_tag_completion(&current, tag_name);
         self.state.quick_capture.reset_autocomplete_index();
+        self.state.quick_capture.clear_error();
         self.quick_capture_text_input.update(cx, |i, cx| {
             i.set_value(next, window, cx);
             i.focus(window, cx);

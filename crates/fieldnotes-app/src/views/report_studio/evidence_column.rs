@@ -1,14 +1,14 @@
-use fieldnotes_core::{Observation, YearMonth};
+use fieldnotes_core::{Observation, ObservationId, YearMonth};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::state::McpSyncStatus;
 use crate::theme::{FontSize, Palette, Radius, Spacing};
 use crate::views::app_shell::AppShell;
-use crate::views::components::{domain_tag_pills, evidence_metadata_row};
+use crate::views::components::{domain_tag_pills, evidence_metadata_row, pill_press_style};
 use crate::views::report_studio::collation_cards::{
     render_duplicate_cluster_card, render_progression_card,
 };
@@ -19,6 +19,7 @@ pub fn render_evidence_column(shell: &AppShell, cx: &mut Context<AppShell>) -> i
     let collated = shell.state.report_studio.collated_evidence();
     let active_month = shell.state.active_month;
     let local_offset = shell.local_offset;
+    let reduced_motion = shell.motion.reduced_motion;
     let mcp_sync = shell.state.mcp_sync.clone();
 
     v_flex()
@@ -69,9 +70,9 @@ pub fn render_evidence_column(shell: &AppShell, cx: &mut Context<AppShell>) -> i
                 let active_count = evidence.len().saturating_sub(folded_count);
                 let used_count = evidence.iter().filter(|o| o.used_in_report).count();
                 let subtitle = if folded_count > 0 {
-                    format!("{used_count} of {active_count} marked Used ✓ · {folded_count} folded")
+                    format!("{used_count} of {active_count} marked Used · {folded_count} folded")
                 } else {
-                    format!("{used_count} of {active_count} marked Used ✓")
+                    format!("{used_count} of {active_count} marked Used")
                 };
                 v_flex()
                     .flex_1()
@@ -153,7 +154,13 @@ pub fn render_evidence_column(shell: &AppShell, cx: &mut Context<AppShell>) -> i
                                         )
                                     }))
                                     .children(collated.standalone.into_iter().map(|obs| {
-                                        render_evidence_card(obs, active_month, local_offset, cx)
+                                        render_evidence_card(
+                                            obs,
+                                            active_month,
+                                            local_offset,
+                                            reduced_motion,
+                                            cx,
+                                        )
                                     }))
                                     .children(collated.duplicate_clusters.into_iter().map(
                                         |cluster| {
@@ -210,10 +217,70 @@ fn render_mcp_synced_pill(
         }))
 }
 
+pub(super) fn render_used_toggle_pill(
+    id: SharedString,
+    obs_id: ObservationId,
+    is_used: bool,
+    reduced_motion: bool,
+    cx: &mut Context<AppShell>,
+) -> impl IntoElement {
+    let pressed_bg = if is_used {
+        Palette::accent_soft_active()
+    } else {
+        Palette::surface_active()
+    };
+    let mut pill = h_flex()
+        .id(id)
+        .relative()
+        .flex_shrink_0()
+        .items_center()
+        .gap(Spacing::XS)
+        .px(Spacing::SM)
+        .py(px(2.0))
+        .rounded(Radius::PILL)
+        .border_1()
+        .cursor_pointer()
+        .text_size(FontSize::XS)
+        .font_weight(FontWeight::MEDIUM)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.toggle_report_observation_used(obs_id, !is_used, cx);
+        }));
+
+    if is_used {
+        pill = pill
+            .bg(Palette::accent_soft())
+            .border_color(Palette::accent())
+            .text_color(Palette::accent())
+            .hover(|s| {
+                s.border_color(Palette::accent_hover())
+                    .text_color(Palette::accent_hover())
+            })
+            .child(
+                Icon::new(IconName::Check)
+                    .xsmall()
+                    .text_color(Palette::accent()),
+            )
+            .child("Used");
+    } else {
+        pill = pill
+            .bg(Palette::surface())
+            .border_color(Palette::border())
+            .text_color(Palette::text_secondary())
+            .hover(|s| {
+                s.bg(Palette::surface_hover())
+                    .border_color(Palette::border_strong())
+            })
+            .child("Mark Used");
+    }
+
+    pill.active(move |s| pill_press_style(s, pressed_bg, reduced_motion))
+}
+
 fn render_evidence_card(
     obs: Observation,
     active_month: YearMonth,
     local_offset: time::UtcOffset,
+    reduced_motion: bool,
     cx: &mut Context<AppShell>,
 ) -> AnyElement {
     let obs_id = obs.id;
@@ -245,35 +312,40 @@ fn render_evidence_card(
                 .w_full()
                 .justify_between()
                 .items_center()
-                .child(evidence_metadata_row(&obs, active_month, local_offset))
+                .gap(Spacing::SM)
                 .child(
-                    Button::new(SharedString::from(format!("toggle-used-{obs_id}")))
-                        .xsmall()
-                        .when_else(is_used, |btn| btn.primary(), |btn| btn.ghost())
-                        .label(if is_used { "Used ✓" } else { "Mark Used" })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_report_observation_used(obs_id, !is_used, cx);
-                        })),
-                ),
+                    h_flex()
+                        .flex_wrap()
+                        .gap(Spacing::XS)
+                        .items_center()
+                        .min_w_0()
+                        .child(evidence_metadata_row(&obs, active_month, local_offset))
+                        .when_some(obs.context_text, |row, ctx| {
+                            row.child(
+                                div()
+                                    .text_size(FontSize::XS)
+                                    .text_color(Palette::text_muted())
+                                    .child(format!("· {ctx}")),
+                            )
+                        }),
+                )
+                .child(render_used_toggle_pill(
+                    SharedString::from(format!("toggle-used-{obs_id}")),
+                    obs_id,
+                    is_used,
+                    reduced_motion,
+                    cx,
+                )),
         )
         .child(
             div()
                 .text_size(FontSize::SM)
+                .line_height(relative(1.5))
                 .text_color(Palette::text_primary())
                 .child(obs.raw_text),
         )
-        .child(
-            h_flex()
-                .flex_wrap()
-                .gap(Spacing::XS)
-                .items_center()
-                .children(obs.context_text.into_iter().map(|ctx| {
-                    div()
-                        .text_size(FontSize::XS)
-                        .text_color(Palette::text_muted())
-                        .child(format!("📍 {ctx}"))
-                }))
-                .child(domain_tag_pills(&obs.domain_tags)),
-        )
+        .when(!obs.domain_tags.is_empty(), |card| {
+            card.child(domain_tag_pills(&obs.domain_tags))
+        })
         .into_any_element()
 }

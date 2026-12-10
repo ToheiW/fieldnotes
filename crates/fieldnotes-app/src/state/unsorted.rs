@@ -52,6 +52,20 @@ impl TriageDraftObservation {
             self.tags.push(name.to_owned());
         }
     }
+
+    /// Returns `true` when the draft has non-empty observation text and at least one
+    /// Student attached via selected chips or inline `@mention`.
+    #[must_use]
+    pub fn is_ready_with_text(&self, raw_text: &str, students: &[Student]) -> bool {
+        let parsed = parse_quick_capture(raw_text, students);
+        let has_student = !self.student_ids.is_empty() || !parsed.student_ids.is_empty();
+        has_student && !parsed.clean_text.trim().is_empty()
+    }
+
+    #[must_use]
+    pub fn is_ready(&self, students: &[Student]) -> bool {
+        self.is_ready_with_text(&self.raw_text, students)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,11 +133,36 @@ impl InboxTriageState {
     pub fn select_draft(&mut self, index: usize) {
         if index < self.drafts.len() {
             self.active_draft_index = index;
+            self.error = None;
         }
     }
 
     pub fn set_error(&mut self, message: impl Into<String>) {
         self.error = Some(message.into());
+    }
+
+    pub fn clear_error(&mut self) {
+        self.error = None;
+    }
+
+    /// Checks whether the draft at `index` is ready to submit, substituting
+    /// `active_live_text` for the currently focused draft so readiness updates live.
+    #[must_use]
+    pub fn is_draft_ready(
+        &self,
+        index: usize,
+        active_live_text: &str,
+        students: &[Student],
+    ) -> bool {
+        let Some(draft) = self.drafts.get(index) else {
+            return false;
+        };
+        let text = if index == self.active_draft_index {
+            active_live_text
+        } else {
+            &draft.raw_text
+        };
+        draft.is_ready_with_text(text, students)
     }
 
     pub fn build_observations(

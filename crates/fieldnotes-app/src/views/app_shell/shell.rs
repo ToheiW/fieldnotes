@@ -1,4 +1,6 @@
-use fieldnotes_core::{ClassId, CoreError, YearMonth};
+use std::time::Instant;
+
+use fieldnotes_core::{ClassId, CollationGroupType, CoreError, YearMonth};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder;
@@ -7,13 +9,14 @@ use time::{OffsetDateTime, UtcOffset};
 
 use crate::db_actor::{DbActor, load_workspace_snapshot};
 use crate::state::{
-    AppMode, AppState, DailyLogSection, ReportStudioStudentData, WorkspaceSnapshot,
+    AppMode, AppState, DailyLogSection, MotionState, ReportStudioStudentData, WorkspaceSnapshot,
+    parse_macos_reduce_motion_output,
 };
 use crate::theme::Palette;
 use crate::views::app_shell::{CloseOverlay, FocusSearch, OpenQuickCapture};
 use crate::views::quick_capture::render_quick_capture_modal;
 use crate::views::settings_sheet::render_settings_sheet;
-use crate::views::top_bar::render_top_bar;
+use crate::views::top_bar::{render_class_switcher_menu, render_top_bar};
 use crate::views::workspace::render_workspace;
 use crate::watcher::{DEFAULT_WATCH_DEBOUNCE, DbWatcher};
 
@@ -51,7 +54,10 @@ pub struct AppShell {
     pub(crate) pending_clear_class_form: bool,
     pub(crate) pending_reset_student_form: bool,
     pub(crate) pending_reset_tag_form: bool,
+    pub(crate) pending_progress_snapshot: bool,
     pub(crate) report_autosave_generation: u64,
+    pub(crate) motion: MotionState,
+    pub(crate) motion_frame_now: Instant,
     _db_watcher: Option<DbWatcher>,
 }
 
@@ -68,7 +74,7 @@ impl AppShell {
         window.focus(&focus_handle, cx);
 
         let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search class... (⌘F)"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search observations… (⌘F)"));
         let class_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Class (e.g. N2)"));
         let class_year_input = cx.new(|cx| InputState::new(window, cx).placeholder("2026-27"));
@@ -124,12 +130,64 @@ impl AppShell {
             |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     this.state.quick_capture.reset_autocomplete_index();
+                    this.state.quick_capture.clear_error();
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => {
                     this.on_quick_capture_enter(window, cx);
                 }
                 _ => {}
+            },
+        )
+        .detach();
+
+        cx.subscribe(
+            &quick_capture_context_input,
+            |_this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+
+        cx.subscribe(
+            &quick_capture_custom_date_input,
+            |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.state.quick_capture.clear_error();
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+
+        cx.subscribe(&unsorted_paste_input, |_this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+
+        cx.subscribe(&triage_text_input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                if let Some(triage) = this.state.triaging_inbox.as_mut() {
+                    triage.clear_error();
+                }
+                cx.notify();
+            }
+        })
+        .detach();
+
+        cx.subscribe(
+            &triage_custom_date_input,
+            |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if let Some(triage) = this.state.triaging_inbox.as_mut() {
+                        triage.clear_error();
+                    }
+                    cx.notify();
+                }
             },
         )
         .detach();
@@ -157,6 +215,21 @@ impl AppShell {
             }
         })
         .detach();
+
+        for input in [
+            &class_name_input,
+            &class_year_input,
+            &student_full_name_input,
+            &student_short_name_input,
+            &tag_name_input,
+        ] {
+            cx.subscribe(input, |_this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
 
         // Start filesystem watcher off GPUI's main/render thread to avoid blocking I/O.
         if let Some(db_path) = db.db_path().map(std::path::Path::to_path_buf) {
@@ -195,6 +268,22 @@ impl AppShell {
         })
         .detach();
 
+        // Check macOS Reduce Motion off GPUI's render thread so launch never blocks on a subprocess.
+        cx.spawn(async move |weak, cx| {
+            let reduced_motion = cx
+                .background_executor()
+                .spawn(async move { detect_system_reduce_motion() })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                let effective = reduced_motion || cx.reduce_motion();
+                if this.motion.reduced_motion != effective {
+                    this.motion.reduced_motion = effective;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+
         let shell = Self {
             state: AppState::new(initial_month),
             local_offset,
@@ -229,7 +318,10 @@ impl AppShell {
             pending_clear_class_form: false,
             pending_reset_student_form: false,
             pending_reset_tag_form: false,
+            pending_progress_snapshot: false,
             report_autosave_generation: 0,
+            motion: MotionState::new(cx.reduce_motion()),
+            motion_frame_now: Instant::now(),
             _db_watcher: None,
         };
         shell.reload_workspace(None, cx);
@@ -292,6 +384,7 @@ impl AppShell {
         self.flush_dirty_report_if_safe(cx);
         self.state.prev_month();
         self.pending_editor_sync = true;
+        self.pending_progress_snapshot = true;
         self.reload_workspace(self.state.active_class_id, cx);
         cx.notify();
     }
@@ -300,23 +393,21 @@ impl AppShell {
         self.flush_dirty_report_if_safe(cx);
         self.state.next_month();
         self.pending_editor_sync = true;
+        self.pending_progress_snapshot = true;
         self.reload_workspace(self.state.active_class_id, cx);
         cx.notify();
     }
 
-    pub fn cycle_active_class(&mut self, cx: &mut Context<Self>) {
-        let active: Vec<ClassId> = self.state.active_classes().iter().map(|c| c.id).collect();
-        if active.is_empty() {
+    pub fn jump_to_current_month(&mut self, cx: &mut Context<Self>) {
+        if self.state.active_month == self.state.current_month {
             return;
         }
-        let next_id = match self.state.active_class_id {
-            Some(current) => {
-                let idx = active.iter().position(|id| *id == current).unwrap_or(0);
-                active[(idx + 1) % active.len()]
-            }
-            None => active[0],
-        };
-        self.switch_class(next_id, cx);
+        self.flush_dirty_report_if_safe(cx);
+        self.state.jump_to_current_month();
+        self.pending_editor_sync = true;
+        self.pending_progress_snapshot = true;
+        self.reload_workspace(self.state.active_class_id, cx);
+        cx.notify();
     }
 
     pub fn switch_class(&mut self, class_id: ClassId, cx: &mut Context<Self>) {
@@ -324,6 +415,7 @@ impl AppShell {
         self.state.select_class(class_id);
         self.pending_search_clear = true;
         self.pending_editor_sync = true;
+        self.pending_progress_snapshot = true;
         self.reload_workspace(Some(class_id), cx);
         cx.notify();
     }
@@ -380,7 +472,9 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_quick_capture_modal(window, cx);
+        if self.state.active_class().is_some() {
+            self.open_quick_capture_modal(window, cx);
+        }
     }
 
     fn on_focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
@@ -390,14 +484,27 @@ impl AppShell {
     }
 
     fn on_close_overlay(&mut self, _: &CloseOverlay, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state.quick_capture.open {
+        if self.state.class_menu_open {
+            self.state.close_class_menu();
+            cx.notify();
+        } else if self.state.quick_capture.open {
             self.state.close_quick_capture();
             cx.notify();
         } else if self.state.settings_open {
-            self.state.close_settings();
+            if self.state.confirming_delete_tag_id.is_some() {
+                self.state.cancel_delete_tag();
+            } else {
+                self.state.close_settings();
+            }
             cx.notify();
         } else if self.state.editing_observation.is_some() {
             self.state.cancel_edit_observation();
+            cx.notify();
+        } else if self.state.confirming_delete_observation_id.is_some() {
+            self.state.cancel_delete_observation();
+            cx.notify();
+        } else if self.state.confirming_dismiss_inbox_id.is_some() {
+            self.state.cancel_dismiss_inbox_item();
             cx.notify();
         } else if self.state.triaging_inbox.is_some() {
             self.state.cancel_triage_inbox_item();
@@ -420,6 +527,7 @@ impl AppShell {
         snapshot: WorkspaceSnapshot,
         cx: &mut Context<Self>,
     ) {
+        self.pending_progress_snapshot = false;
         if self.state.apply_snapshot(snapshot) {
             self.pending_editor_sync = true;
         }
@@ -441,7 +549,10 @@ impl AppShell {
                 let _ = weak.update(cx, |this, cx| {
                     match result {
                         Ok(snapshot) => this.apply_workspace_snapshot(snapshot, cx),
-                        Err(err) => this.state.set_error(err.to_string()),
+                        Err(err) => {
+                            this.pending_progress_snapshot = false;
+                            this.state.set_error(err.to_string());
+                        }
                     }
                     cx.notify();
                 });
@@ -458,6 +569,7 @@ impl AppShell {
         cx.spawn(async move |weak, cx| {
             if let Ok(result) = reply_rx.recv_async().await {
                 let _ = weak.update(cx, |this, cx| {
+                    this.pending_progress_snapshot = false;
                     match result {
                         Ok((snapshot, student_data)) => {
                             if this.state.apply_snapshot(snapshot) {
@@ -479,6 +591,44 @@ impl AppShell {
 
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = Instant::now();
+        self.motion_frame_now = now;
+        if cx.reduce_motion() {
+            self.motion.reduced_motion = true;
+        }
+        self.motion
+            .sync_settings_open(self.state.settings_open, now);
+        self.motion.sync_class_menu(self.state.class_menu_open, now);
+        self.motion
+            .sync_compare_prev_month(self.state.report_studio.compare_prev_month, now);
+        let visible_duplicate_clusters: Vec<_> = self
+            .state
+            .report_studio
+            .collation_groups
+            .iter()
+            .filter(|group| group.group_type == CollationGroupType::DuplicateCluster)
+            .map(|group| group.id)
+            .collect();
+        self.motion.sync_duplicate_clusters(
+            self.state.report_studio.selected_student_id,
+            self.state.active_month,
+            &self.state.report_studio.expanded_duplicate_clusters,
+            &visible_duplicate_clusters,
+            now,
+        );
+        let (done_count, total_count) = self.state.report_studio_progress();
+        self.motion.sync_report_progress(
+            self.state.active_class_id,
+            self.state.active_month,
+            done_count,
+            total_count,
+            self.state.initial_loaded && !self.pending_progress_snapshot,
+            now,
+        );
+        if self.motion.is_any_active(now) {
+            window.request_animation_frame();
+        }
+
         if self.pending_editor_sync {
             self.pending_editor_sync = false;
             let text = self.state.report_studio.draft_text.clone();
@@ -512,6 +662,15 @@ impl Render for AppShell {
             self.reset_tag_form(window, cx);
         }
 
+        let class_menu_visible = self
+            .motion
+            .class_menu_visible(self.state.class_menu_open, now);
+        let class_menu_progress = self.motion.class_menu_progress(now);
+        let settings_visible = self.motion.settings_visible(self.state.settings_open, now);
+        let settings_drawer_progress = self.motion.settings_drawer_progress(now);
+        let settings_scrim_progress = self.motion.settings_scrim_progress(now);
+        let reduced_motion = self.motion.reduced_motion;
+
         v_flex()
             .key_context("FieldNotes")
             .track_focus(&self.focus_handle)
@@ -524,11 +683,45 @@ impl Render for AppShell {
             .text_color(Palette::text_primary())
             .child(render_top_bar(self, cx))
             .child(render_workspace(self, cx))
-            .when(self.state.settings_open, |this| {
-                this.child(render_settings_sheet(self, cx))
+            .when(class_menu_visible, |this| {
+                this.child(render_class_switcher_menu(
+                    self,
+                    class_menu_progress,
+                    reduced_motion,
+                    cx,
+                ))
+            })
+            .when(settings_visible, |this| {
+                this.child(render_settings_sheet(
+                    self,
+                    settings_drawer_progress,
+                    settings_scrim_progress,
+                    reduced_motion,
+                    cx,
+                ))
             })
             .when(self.state.quick_capture.open, |this| {
                 this.child(render_quick_capture_modal(self, cx))
             })
+    }
+}
+
+fn detect_system_reduce_motion() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(output) = std::process::Command::new("defaults")
+            .args(["read", "com.apple.universalaccess", "reduceMotion"])
+            .output()
+        else {
+            return false;
+        };
+        if !output.status.success() {
+            return false;
+        }
+        parse_macos_reduce_motion_output(&String::from_utf8_lossy(&output.stdout))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
     }
 }

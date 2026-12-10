@@ -129,6 +129,53 @@ impl QuickCaptureState {
         self.error = Some(message.into());
     }
 
+    pub fn clear_error(&mut self) {
+        self.error = None;
+    }
+
+    /// Merges chip-selected tags and inline `#tag` mentions in stable order,
+    /// deduplicating case-insensitively.
+    #[must_use]
+    pub fn merged_tag_names(&self, parsed_tag_names: &[String]) -> Vec<String> {
+        let mut merged = Vec::new();
+        let mut seen_lower = HashSet::new();
+        for tag in self
+            .selected_tag_names
+            .iter()
+            .chain(parsed_tag_names.iter())
+        {
+            let trimmed = tag.trim();
+            if !trimmed.is_empty() && seen_lower.insert(trimmed.to_lowercase()) {
+                merged.push(trimmed.to_owned());
+            }
+        }
+        merged
+    }
+
+    /// Returns inline `#tag` names that do not yet exist in `existing_tags`,
+    /// deduplicated case-insensitively for live auto-create preview pills.
+    #[must_use]
+    pub fn unknown_parsed_tags(
+        parsed_tag_names: &[String],
+        existing_tags: &[DomainTag],
+    ) -> Vec<String> {
+        let mut seen_lower = HashSet::new();
+        let mut unknown = Vec::new();
+        for name in parsed_tag_names {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let exists = existing_tags
+                .iter()
+                .any(|tag| tag.name.eq_ignore_ascii_case(trimmed));
+            if !exists && seen_lower.insert(trimmed.to_lowercase()) {
+                unknown.push(trimmed.to_owned());
+            }
+        }
+        unknown
+    }
+
     /// Builds either a `CreateObservation` (when at least one Student is attached
     /// via `@mention` or quick-tap chip) or a `CreateInboxItem` (`source = quick_capture`)
     /// when zero Students are attached.
@@ -182,19 +229,7 @@ impl QuickCaptureState {
             ));
         }
 
-        let mut merged_tags = Vec::new();
-        let mut seen_tags_lower = HashSet::new();
-        for tag in self
-            .selected_tag_names
-            .iter()
-            .cloned()
-            .chain(parsed.tag_names)
-        {
-            let trimmed = tag.trim().to_owned();
-            if !trimmed.is_empty() && seen_tags_lower.insert(trimmed.to_lowercase()) {
-                merged_tags.push(trimmed);
-            }
-        }
+        let merged_tags = self.merged_tag_names(&parsed.tag_names);
 
         let context_text = {
             let trimmed = context_input.trim();

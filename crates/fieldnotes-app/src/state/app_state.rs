@@ -1,6 +1,7 @@
 use fieldnotes_core::{
     AppSettings, Class, ClassId, CoverageRadarEntry, DomainTag, DomainTagId, InboxItem,
-    Observation, Report, Student, StudentId, StudentWithCoverage, YearMonth,
+    InboxItemId, Observation, ObservationId, Report, Student, StudentId, StudentWithCoverage,
+    YearMonth,
 };
 
 use super::daily_log::{DailyLogSection, ObservationEditState};
@@ -41,9 +42,12 @@ pub struct WorkspaceSnapshot {
 
 #[derive(Debug, Clone)]
 pub struct AppState {
+    pub initial_loaded: bool,
     pub mode: AppMode,
     pub daily_log_section: DailyLogSection,
+    pub current_month: YearMonth,
     pub active_month: YearMonth,
+    pub class_menu_open: bool,
     pub classes: Vec<Class>,
     pub active_class_id: Option<ClassId>,
     pub students: Vec<Student>,
@@ -63,6 +67,9 @@ pub struct AppState {
     pub editing_tag_id: Option<DomainTagId>,
     pub quick_capture: QuickCaptureState,
     pub editing_observation: Option<ObservationEditState>,
+    pub confirming_delete_observation_id: Option<ObservationId>,
+    pub confirming_dismiss_inbox_id: Option<InboxItemId>,
+    pub confirming_delete_tag_id: Option<DomainTagId>,
     pub triaging_inbox: Option<InboxTriageState>,
     pub mcp_sync: McpSyncStatus,
     pub status_error: Option<String>,
@@ -72,9 +79,12 @@ impl AppState {
     #[must_use]
     pub fn new(initial_month: YearMonth) -> Self {
         Self {
+            initial_loaded: false,
             mode: AppMode::DailyLog,
             daily_log_section: DailyLogSection::AllObservations,
+            current_month: initial_month,
             active_month: initial_month,
+            class_menu_open: false,
             classes: Vec::new(),
             active_class_id: None,
             students: Vec::new(),
@@ -96,6 +106,9 @@ impl AppState {
             editing_tag_id: None,
             quick_capture: QuickCaptureState::default(),
             editing_observation: None,
+            confirming_delete_observation_id: None,
+            confirming_dismiss_inbox_id: None,
+            confirming_delete_tag_id: None,
             triaging_inbox: None,
             mcp_sync: McpSyncStatus::Synced,
             status_error: None,
@@ -105,6 +118,7 @@ impl AppState {
     /// Applies a loaded `WorkspaceSnapshot` and returns `true` if the open Report Studio
     /// editor buffer changed from disk and needs to be synced into the UI input widget.
     pub fn apply_snapshot(&mut self, snapshot: WorkspaceSnapshot) -> bool {
+        self.initial_loaded = true;
         self.classes = snapshot.classes;
         self.active_class_id = snapshot.active_class_id;
         self.students = snapshot.students;
@@ -125,7 +139,22 @@ impl AppState {
         self.daily_log_filter
             .selected_tag_ids
             .retain(|id| self.domain_tags.iter().any(|t| t.id == *id));
+        if let Some(confirm_id) = self.confirming_delete_observation_id
+            && !self.observations.iter().any(|o| o.id == confirm_id)
+        {
+            self.confirming_delete_observation_id = None;
+        }
+        if let Some(confirm_id) = self.confirming_delete_tag_id
+            && !self.domain_tags.iter().any(|t| t.id == confirm_id)
+        {
+            self.confirming_delete_tag_id = None;
+        }
         self.inbox_items = snapshot.inbox_items;
+        if let Some(confirm_id) = self.confirming_dismiss_inbox_id
+            && !self.inbox_items.iter().any(|item| item.id == confirm_id)
+        {
+            self.confirming_dismiss_inbox_id = None;
+        }
         if let Some(triaging) = &self.triaging_inbox
             && !self
                 .inbox_items
@@ -140,19 +169,38 @@ impl AppState {
 
     pub fn set_mode(&mut self, mode: AppMode) {
         self.mode = mode;
+        self.class_menu_open = false;
+        self.confirming_delete_observation_id = None;
+        self.confirming_dismiss_inbox_id = None;
+    }
+
+    pub fn toggle_class_menu(&mut self) {
+        self.class_menu_open = !self.class_menu_open;
+    }
+
+    pub fn close_class_menu(&mut self) {
+        self.class_menu_open = false;
     }
 
     pub fn set_daily_log_section(&mut self, section: DailyLogSection) {
         self.daily_log_section = section;
         if section != DailyLogSection::Unsorted {
             self.triaging_inbox = None;
+            self.confirming_dismiss_inbox_id = None;
+        }
+        if section != DailyLogSection::AllObservations {
+            self.confirming_delete_observation_id = None;
         }
     }
 
     pub fn select_class(&mut self, class_id: ClassId) {
         self.active_class_id = Some(class_id);
+        self.class_menu_open = false;
         self.editing_student_id = None;
         self.editing_observation = None;
+        self.confirming_delete_observation_id = None;
+        self.confirming_dismiss_inbox_id = None;
+        self.confirming_delete_tag_id = None;
         self.daily_log_filter.clear_student();
         self.search.clear();
         self.triaging_inbox = None;
@@ -161,19 +209,35 @@ impl AppState {
 
     pub fn prev_month(&mut self) {
         self.active_month = self.active_month.prev();
+        self.class_menu_open = false;
         self.editing_observation = None;
+        self.confirming_delete_observation_id = None;
         self.report_studio.reset_for_month_change();
     }
 
     pub fn next_month(&mut self) {
         self.active_month = self.active_month.next();
+        self.class_menu_open = false;
         self.editing_observation = None;
+        self.confirming_delete_observation_id = None;
+        self.report_studio.reset_for_month_change();
+    }
+
+    pub fn jump_to_current_month(&mut self) {
+        self.active_month = self.current_month;
+        self.class_menu_open = false;
+        self.editing_observation = None;
+        self.confirming_delete_observation_id = None;
         self.report_studio.reset_for_month_change();
     }
 
     pub fn open_settings(&mut self, tab: SettingsTab) {
         self.settings_open = true;
         self.settings_tab = tab;
+        self.class_menu_open = false;
+        self.confirming_delete_observation_id = None;
+        self.confirming_dismiss_inbox_id = None;
+        self.confirming_delete_tag_id = None;
         self.quick_capture.close();
         self.status_error = None;
     }
@@ -182,17 +246,23 @@ impl AppState {
         self.settings_open = false;
         self.editing_student_id = None;
         self.editing_tag_id = None;
+        self.confirming_delete_tag_id = None;
     }
 
     pub fn set_settings_tab(&mut self, tab: SettingsTab) {
         self.settings_tab = tab;
         self.editing_student_id = None;
         self.editing_tag_id = None;
+        self.confirming_delete_tag_id = None;
         self.status_error = None;
     }
 
     pub fn open_quick_capture(&mut self) {
         self.settings_open = false;
+        self.class_menu_open = false;
+        self.confirming_delete_observation_id = None;
+        self.confirming_dismiss_inbox_id = None;
+        self.confirming_delete_tag_id = None;
         self.quick_capture.open();
     }
 
@@ -201,6 +271,7 @@ impl AppState {
     }
 
     pub fn begin_edit_observation(&mut self, obs: &Observation) {
+        self.confirming_delete_observation_id = None;
         self.editing_observation = Some(ObservationEditState::from_observation(obs));
     }
 
@@ -208,7 +279,32 @@ impl AppState {
         self.editing_observation = None;
     }
 
+    pub fn request_delete_observation(&mut self, id: ObservationId) {
+        self.confirming_delete_observation_id = Some(id);
+    }
+
+    pub fn cancel_delete_observation(&mut self) {
+        self.confirming_delete_observation_id = None;
+    }
+
+    pub fn request_dismiss_inbox_item(&mut self, id: InboxItemId) {
+        self.confirming_dismiss_inbox_id = Some(id);
+    }
+
+    pub fn cancel_dismiss_inbox_item(&mut self) {
+        self.confirming_dismiss_inbox_id = None;
+    }
+
+    pub fn request_delete_tag(&mut self, id: DomainTagId) {
+        self.confirming_delete_tag_id = Some(id);
+    }
+
+    pub fn cancel_delete_tag(&mut self) {
+        self.confirming_delete_tag_id = None;
+    }
+
     pub fn begin_triage_inbox_item(&mut self, item: &InboxItem, today_iso: &str) {
+        self.confirming_dismiss_inbox_id = None;
         self.triaging_inbox = Some(InboxTriageState::new(item, today_iso));
     }
 
@@ -222,6 +318,7 @@ impl AppState {
     }
 
     pub fn set_error(&mut self, message: impl Into<String>) {
+        self.initial_loaded = true;
         self.status_error = Some(message.into());
     }
 

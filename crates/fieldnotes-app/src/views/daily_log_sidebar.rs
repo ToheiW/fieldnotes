@@ -1,7 +1,7 @@
 use fieldnotes_core::CoverageStatus;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::state::{DailyLogSection, SidebarFilter};
@@ -25,33 +25,38 @@ pub fn render_daily_log_sidebar(shell: &AppShell, cx: &mut Context<AppShell>) ->
     let radar_entries = shell.state.coverage_radar.clone();
     let target = shell.state.settings.coverage_radar_target;
 
+    let starred_active = active_section == DailyLogSection::AllObservations
+        && active_sidebar == SidebarFilter::Starred;
+
     v_flex()
         .id("daily-log-sidebar")
         .w(px(264.0))
         .flex_shrink_0()
         .h_full()
-        .gap(Spacing::LG)
+        .p(Spacing::MD)
+        .gap(Spacing::MD)
+        .rounded(Radius::LG)
+        .bg(Palette::surface())
+        .border_1()
+        .border_color(Palette::border())
         .overflow_y_scrollbar()
         .child(
-            // Quick Filters: All Observations / Starred
+            // Views: All Observations / Unsorted / Starred
             v_flex()
                 .w_full()
-                .p(Spacing::MD)
                 .gap(Spacing::XS)
-                .rounded(Radius::LG)
-                .bg(Palette::surface())
-                .border_1()
-                .border_color(Palette::border())
                 .child(
                     div()
                         .pb(Spacing::XS)
                         .text_size(FontSize::XS)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(Palette::text_muted())
-                        .child("FILTERS"),
+                        .text_color(Palette::text_secondary())
+                        .child("Views"),
                 )
                 .child(sidebar_filter_row(
                     "sidebar-filter-all",
+                    IconName::FileText,
+                    None,
                     "All Observations",
                     total_count,
                     false,
@@ -72,6 +77,8 @@ pub fn render_daily_log_sidebar(shell: &AppShell, cx: &mut Context<AppShell>) ->
                 ))
                 .child(sidebar_filter_row(
                     "sidebar-unsorted-inbox",
+                    IconName::Inbox,
+                    None,
                     "Unsorted",
                     unresolved_count,
                     unresolved_count > 0,
@@ -87,11 +94,20 @@ pub fn render_daily_log_sidebar(shell: &AppShell, cx: &mut Context<AppShell>) ->
                 ))
                 .child(sidebar_filter_row(
                     "sidebar-filter-starred",
-                    "★ Starred",
+                    if starred_active {
+                        IconName::StarFill
+                    } else {
+                        IconName::Star
+                    },
+                    Some(if starred_active {
+                        Palette::accent()
+                    } else {
+                        Palette::star_active()
+                    }),
+                    "Starred",
                     starred_count,
                     false,
-                    active_section == DailyLogSection::AllObservations
-                        && active_sidebar == SidebarFilter::Starred,
+                    starred_active,
                     cx.listener(|this, _, window, cx| {
                         this.state
                             .set_daily_log_section(DailyLogSection::AllObservations);
@@ -106,16 +122,12 @@ pub fn render_daily_log_sidebar(shell: &AppShell, cx: &mut Context<AppShell>) ->
                     }),
                 )),
         )
+        .child(sidebar_divider())
         .child(
             // Domain Tag filter chips
             v_flex()
                 .w_full()
-                .p(Spacing::MD)
                 .gap(Spacing::SM)
-                .rounded(Radius::LG)
-                .bg(Palette::surface())
-                .border_1()
-                .border_color(Palette::border())
                 .child(
                     h_flex()
                         .w_full()
@@ -125,8 +137,8 @@ pub fn render_daily_log_sidebar(shell: &AppShell, cx: &mut Context<AppShell>) ->
                             div()
                                 .text_size(FontSize::XS)
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(Palette::text_muted())
-                                .child("DOMAIN TAGS"),
+                                .text_color(Palette::text_secondary())
+                                .child("Domain Tags"),
                         )
                         .child(if selected_tag_ids.is_empty() {
                             div().into_any_element()
@@ -172,28 +184,32 @@ pub fn render_daily_log_sidebar(shell: &AppShell, cx: &mut Context<AppShell>) ->
                             }));
 
                         if is_selected {
-                            chip = chip.bg(bg).text_color(fg).border_color(fg);
+                            chip = chip
+                                .bg(bg)
+                                .text_color(fg)
+                                .border_color(fg)
+                                .hover(|s| s.border_color(Palette::text_primary()));
                         } else {
                             chip = chip
                                 .bg(Palette::surface_subtle())
                                 .text_color(Palette::text_secondary())
-                                .border_color(Palette::border());
+                                .border_color(Palette::border())
+                                .hover(|s| {
+                                    s.bg(Palette::surface_hover())
+                                        .border_color(Palette::border_strong())
+                                });
                         }
 
                         chip.child(format!("#{}", tag.name))
                     }),
                 )),
         )
+        .child(sidebar_divider())
         .child(
             // Coverage Radar: active Students sorted lowest-count first
             v_flex()
                 .w_full()
-                .p(Spacing::MD)
                 .gap(Spacing::SM)
-                .rounded(Radius::LG)
-                .bg(Palette::surface())
-                .border_1()
-                .border_color(Palette::border())
                 .child(
                     h_flex()
                         .w_full()
@@ -203,8 +219,8 @@ pub fn render_daily_log_sidebar(shell: &AppShell, cx: &mut Context<AppShell>) ->
                             div()
                                 .text_size(FontSize::XS)
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(Palette::text_muted())
-                                .child("COVERAGE RADAR"),
+                                .text_color(Palette::text_secondary())
+                                .child("Coverage Radar"),
                         )
                         .child(
                             div()
@@ -217,7 +233,7 @@ pub fn render_daily_log_sidebar(shell: &AppShell, cx: &mut Context<AppShell>) ->
                     div()
                         .text_size(FontSize::XS)
                         .text_color(Palette::text_muted())
-                        .child("No active students in this Class yet.")
+                        .child("No active Students in this Class yet.")
                         .into_any_element()
                 } else {
                     v_flex()
@@ -240,6 +256,15 @@ pub fn render_daily_log_sidebar(shell: &AppShell, cx: &mut Context<AppShell>) ->
                                 CoverageStatus::Zero => Palette::radar_zero(),
                                 CoverageStatus::Low => Palette::radar_low(),
                                 CoverageStatus::Good => Palette::radar_good(),
+                            };
+                            let (count_color, count_weight) = match entry.status {
+                                CoverageStatus::Zero => (Palette::danger(), FontWeight::SEMIBOLD),
+                                CoverageStatus::Low => {
+                                    (Palette::text_primary(), FontWeight::SEMIBOLD)
+                                }
+                                CoverageStatus::Good => {
+                                    (Palette::text_secondary(), FontWeight::MEDIUM)
+                                }
                             };
 
                             let mut row = h_flex()
@@ -266,9 +291,13 @@ pub fn render_daily_log_sidebar(shell: &AppShell, cx: &mut Context<AppShell>) ->
                             if is_selected {
                                 row = row
                                     .bg(Palette::accent_soft())
-                                    .border_color(Palette::accent());
+                                    .border_color(Palette::accent())
+                                    .hover(|s| s.border_color(Palette::accent_hover()));
                             } else {
-                                row = row.bg(Palette::surface()).border_color(Palette::surface());
+                                row = row
+                                    .bg(Palette::transparent())
+                                    .border_color(Palette::transparent())
+                                    .hover(|s| s.bg(Palette::surface_hover()));
                             }
 
                             row.child(
@@ -308,9 +337,12 @@ pub fn render_daily_log_sidebar(shell: &AppShell, cx: &mut Context<AppShell>) ->
                                     .child(
                                         div()
                                             .text_size(FontSize::XS)
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(Palette::text_secondary())
-                                            .child(entry.observation_count.to_string()),
+                                            .font_weight(count_weight)
+                                            .text_color(count_color)
+                                            .child(format!(
+                                                "{}/{}",
+                                                entry.observation_count, target
+                                            )),
                                     )
                                     .child(
                                         div()
@@ -326,14 +358,31 @@ pub fn render_daily_log_sidebar(shell: &AppShell, cx: &mut Context<AppShell>) ->
         )
 }
 
+fn sidebar_divider() -> impl IntoElement {
+    div()
+        .w_full()
+        .h(px(1.0))
+        .my(Spacing::XS)
+        .bg(Palette::border())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn sidebar_filter_row(
     id: &'static str,
+    icon: IconName,
+    icon_color_override: Option<Hsla>,
     label: &'static str,
     count: usize,
     highlight_badge: bool,
     active: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let icon_color = icon_color_override.unwrap_or(if active {
+        Palette::accent()
+    } else {
+        Palette::text_muted()
+    });
+
     let mut row = h_flex()
         .id(id)
         .w_full()
@@ -346,9 +395,14 @@ fn sidebar_filter_row(
         .on_click(on_click);
 
     if active {
-        row = row.bg(Palette::accent_soft()).text_color(Palette::accent());
+        row = row
+            .bg(Palette::accent_soft())
+            .text_color(Palette::accent())
+            .hover(|s| s.bg(Palette::accent_soft()));
     } else {
-        row = row.text_color(Palette::text_primary());
+        row = row
+            .text_color(Palette::text_primary())
+            .hover(|s| s.bg(Palette::surface_hover()));
     }
 
     let badge = if highlight_badge {
@@ -373,14 +427,20 @@ fn sidebar_filter_row(
     };
 
     row.child(
-        div()
-            .text_size(FontSize::SM)
-            .font_weight(if active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            })
-            .child(label),
+        h_flex()
+            .gap(Spacing::SM)
+            .items_center()
+            .child(Icon::new(icon).xsmall().text_color(icon_color))
+            .child(
+                div()
+                    .text_size(FontSize::SM)
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .child(label),
+            ),
     )
     .child(badge)
 }

@@ -3,7 +3,6 @@ use fieldnotes_app::db_actor::DbActor;
 use fieldnotes_app::theme;
 use fieldnotes_app::views::{AppShell, CloseOverlay, FocusSearch, OpenQuickCapture};
 use fieldnotes_core::YearMonth;
-use gpui_kit::component::Root;
 use gpui_kit::*;
 use time::{OffsetDateTime, UtcOffset};
 
@@ -29,7 +28,7 @@ fn main() -> anyhow::Result<()> {
         ]);
 
         let db_for_window = db.clone();
-        if let Err(err) = open_window(
+        match open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some("FieldNotes".into()),
@@ -39,13 +38,18 @@ fn main() -> anyhow::Result<()> {
             },
             cx,
             move |window, cx| {
-                let shell = cx.new(|cx| {
-                    AppShell::new(db_for_window, initial_month, local_offset, window, cx)
-                });
-                cx.new(|cx| Root::new(shell, window, cx))
+                cx.new(|cx| AppShell::new(db_for_window, initial_month, local_offset, window, cx))
             },
         ) {
-            eprintln!("failed to open FieldNotes window: {err}");
+            Ok(_) => {
+                // Unbundled macOS binaries launched via `cargo run` start inactive;
+                // without activation, `makeKeyAndOrderFront` leaves the window hidden
+                // behind the foreground app or on another Space.
+                cx.activate(true);
+            }
+            Err(err) => {
+                eprintln!("failed to open FieldNotes window: {err}");
+            }
         }
     });
 

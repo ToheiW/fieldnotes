@@ -1,6 +1,6 @@
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::*;
 use time::OffsetDateTime;
 
@@ -22,7 +22,7 @@ pub fn render_daily_log(shell: &AppShell, cx: &mut Context<AppShell>) -> impl In
         .flex_1()
         .min_h_0()
         .w_full()
-        .items_start()
+        .items_stretch()
         .gap(Spacing::XL)
         .child(render_daily_log_sidebar(shell, cx))
         .child(main_pane)
@@ -40,6 +40,7 @@ fn render_observations_feed(shell: &AppShell, cx: &mut Context<AppShell>) -> imp
     let mut feed_column = v_flex()
         .flex_1()
         .min_h_0()
+        .h_full()
         .w_full()
         .max_w(px(760.0))
         .gap(Spacing::MD);
@@ -63,7 +64,13 @@ fn render_observations_feed(shell: &AppShell, cx: &mut Context<AppShell>) -> imp
     } else {
         let mut group_elements: Vec<AnyElement> = Vec::with_capacity(groups.len());
         for group in groups {
-            let mut cards: Vec<AnyElement> = Vec::with_capacity(group.observations.len());
+            let count = group.observations.len();
+            let count_label = if count == 1 {
+                "1 note".to_owned()
+            } else {
+                format!("{count} notes")
+            };
+            let mut cards: Vec<AnyElement> = Vec::with_capacity(count);
             for obs in &group.observations {
                 cards.push(render_observation_card(shell, obs, cx).into_any_element());
             }
@@ -72,11 +79,24 @@ fn render_observations_feed(shell: &AppShell, cx: &mut Context<AppShell>) -> imp
                     .w_full()
                     .gap(Spacing::SM)
                     .child(
-                        div()
-                            .text_size(FontSize::XS)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(Palette::text_muted())
-                            .child(group.label),
+                        h_flex()
+                            .w_full()
+                            .gap(Spacing::SM)
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_size(FontSize::SM)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(Palette::text_secondary())
+                                    .child(group.label),
+                            )
+                            .child(
+                                div()
+                                    .text_size(FontSize::XS)
+                                    .text_color(Palette::text_muted())
+                                    .child(count_label),
+                            )
+                            .child(div().flex_1().h(px(1.0)).bg(Palette::border())),
                     )
                     .children(cards)
                     .into_any_element(),
@@ -86,6 +106,7 @@ fn render_observations_feed(shell: &AppShell, cx: &mut Context<AppShell>) -> imp
             v_flex()
                 .id("daily-log-feed")
                 .flex_1()
+                .min_h_0()
                 .w_full()
                 .gap(Spacing::LG)
                 .overflow_y_scrollbar()
@@ -146,14 +167,19 @@ fn render_active_filters_bar(shell: &AppShell, cx: &mut Context<AppShell>) -> im
 
     if shell.state.daily_log_filter.sidebar == SidebarFilter::Starred {
         chips.push(
-            div()
+            h_flex()
                 .id("active-filter-starred")
                 .px(Spacing::SM)
                 .py(px(3.0))
+                .gap(Spacing::XS)
+                .items_center()
                 .rounded(Radius::PILL)
                 .cursor_pointer()
                 .bg(Palette::accent_soft())
                 .text_color(Palette::accent())
+                .border_1()
+                .border_color(Palette::transparent())
+                .hover(|s| s.border_color(Palette::accent()))
                 .text_size(FontSize::XS)
                 .font_weight(FontWeight::MEDIUM)
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -162,23 +188,38 @@ fn render_active_filters_bar(shell: &AppShell, cx: &mut Context<AppShell>) -> im
                         .set_sidebar(SidebarFilter::AllObservations);
                     cx.notify();
                 }))
-                .child("★ Starred  ×")
+                .child(
+                    Icon::new(IconName::StarFill)
+                        .xsmall()
+                        .text_color(Palette::accent()),
+                )
+                .child("Starred")
+                .child(
+                    Icon::new(IconName::Close)
+                        .xsmall()
+                        .text_color(Palette::accent()),
+                )
                 .into_any_element(),
         );
     }
 
     if let Some(student) = shell.state.selected_student() {
         let (bg, fg) = semantic_pill_colors(&student.avatar_color);
-        let label = format!("Student: {}  ×", student.short_name);
+        let label = format!("Student: {}", student.short_name);
         chips.push(
-            div()
+            h_flex()
                 .id("active-filter-student")
                 .px(Spacing::SM)
                 .py(px(3.0))
+                .gap(Spacing::XS)
+                .items_center()
                 .rounded(Radius::PILL)
                 .cursor_pointer()
                 .bg(bg)
                 .text_color(fg)
+                .border_1()
+                .border_color(Palette::transparent())
+                .hover(move |s| s.border_color(fg))
                 .text_size(FontSize::XS)
                 .font_weight(FontWeight::MEDIUM)
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -186,6 +227,7 @@ fn render_active_filters_bar(shell: &AppShell, cx: &mut Context<AppShell>) -> im
                     cx.notify();
                 }))
                 .child(label)
+                .child(Icon::new(IconName::Close).xsmall().text_color(fg))
                 .into_any_element(),
         );
     }
@@ -193,16 +235,21 @@ fn render_active_filters_bar(shell: &AppShell, cx: &mut Context<AppShell>) -> im
     for &tag_id in &shell.state.daily_log_filter.selected_tag_ids {
         if let Some(tag) = shell.state.domain_tags.iter().find(|t| t.id == tag_id) {
             let (bg, fg) = semantic_pill_colors(&tag.color_token);
-            let label = format!("#{}  ×", tag.name);
+            let label = format!("#{}", tag.name);
             chips.push(
-                div()
+                h_flex()
                     .id(SharedString::from(format!("active-filter-tag-{tag_id}")))
                     .px(Spacing::SM)
                     .py(px(3.0))
+                    .gap(Spacing::XS)
+                    .items_center()
                     .rounded(Radius::PILL)
                     .cursor_pointer()
                     .bg(bg)
                     .text_color(fg)
+                    .border_1()
+                    .border_color(Palette::transparent())
+                    .hover(move |s| s.border_color(fg))
                     .text_size(FontSize::XS)
                     .font_weight(FontWeight::MEDIUM)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -210,6 +257,7 @@ fn render_active_filters_bar(shell: &AppShell, cx: &mut Context<AppShell>) -> im
                         cx.notify();
                     }))
                     .child(label)
+                    .child(Icon::new(IconName::Close).xsmall().text_color(fg))
                     .into_any_element(),
             );
         }

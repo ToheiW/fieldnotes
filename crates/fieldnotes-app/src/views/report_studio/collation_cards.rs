@@ -9,6 +9,11 @@ use crate::state::{CollatedGroupView, format_local_date_time_label};
 use crate::theme::{FontSize, Palette, Radius, Spacing};
 use crate::views::app_shell::AppShell;
 use crate::views::components::{domain_tag_pills, evidence_metadata_row};
+use crate::views::report_studio::evidence_column::render_used_toggle_pill;
+
+const DUPLICATE_CLUSTER_ESTIMATED_ROW_HEIGHT: f32 = 120.0;
+const DUPLICATE_CLUSTER_VISIBLE_EPSILON: f32 = 0.001;
+const DUPLICATE_CLUSTER_SETTLED_EPSILON: f32 = 0.999;
 
 pub fn render_progression_card(
     shell: &AppShell,
@@ -28,6 +33,7 @@ pub fn render_progression_card(
     let summary_text = group.summary_text.clone();
     let teacher_edited = group.teacher_edited;
     let obs_count = view.observations.len();
+    let reduced_motion = shell.motion.reduced_motion;
     let group_for_edit = group.clone();
 
     v_flex()
@@ -35,9 +41,9 @@ pub fn render_progression_card(
         .p(Spacing::MD)
         .gap(Spacing::SM)
         .rounded(Radius::MD)
-        .bg(Palette::accent_soft())
+        .bg(Palette::canvas())
         .border_1()
-        .border_color(Palette::accent())
+        .border_color(Palette::border_strong())
         .child(
             h_flex()
                 .w_full()
@@ -52,17 +58,21 @@ pub fn render_progression_card(
                                 .px(px(6.0))
                                 .py(px(1.0))
                                 .rounded(Radius::PILL)
-                                .bg(Palette::accent())
+                                .bg(Palette::accent_soft())
                                 .text_size(FontSize::XS)
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(Palette::surface())
+                                .text_color(Palette::accent())
                                 .child("Progression"),
                         )
                         .child(
                             div()
                                 .text_size(FontSize::XS)
                                 .text_color(Palette::text_secondary())
-                                .child(format!("{obs_count} observations")),
+                                .child(if obs_count == 1 {
+                                    "1 observation".to_owned()
+                                } else {
+                                    format!("{obs_count} observations")
+                                }),
                         )
                         .child(if teacher_edited {
                             div()
@@ -124,6 +134,7 @@ pub fn render_progression_card(
         } else if let Some(summary) = summary_text {
             div()
                 .text_size(FontSize::SM)
+                .line_height(relative(1.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(Palette::text_primary())
                 .child(summary)
@@ -135,11 +146,21 @@ pub fn render_progression_card(
                 .child("No summary yet.")
                 .into_any_element()
         })
-        .child(v_flex().w_full().gap(Spacing::XS).children(
-            view.observations.into_iter().map(|obs| {
-                render_progression_member(obs, group_id, active_month, local_offset, cx)
-            }),
-        ))
+        .child(
+            v_flex()
+                .w_full()
+                .gap(Spacing::SM)
+                .children(view.observations.into_iter().map(|obs| {
+                    render_progression_member(
+                        obs,
+                        group_id,
+                        active_month,
+                        local_offset,
+                        reduced_motion,
+                        cx,
+                    )
+                })),
+        )
         .into_any_element()
 }
 
@@ -148,74 +169,73 @@ fn render_progression_member(
     group_id: GroupId,
     active_month: YearMonth,
     local_offset: time::UtcOffset,
+    reduced_motion: bool,
     cx: &mut Context<AppShell>,
 ) -> AnyElement {
     let obs_id = obs.id;
     let is_used = obs.used_in_report;
 
-    v_flex()
+    div()
         .w_full()
-        .p(Spacing::SM)
-        .gap(Spacing::XS)
-        .rounded(Radius::SM)
-        .bg(if obs.is_quote {
-            Palette::quote_bg()
-        } else {
-            Palette::surface()
-        })
-        .border_1()
-        .border_color(if is_used {
-            Palette::accent()
-        } else {
-            Palette::border()
-        })
+        .pt(Spacing::SM)
+        .border_t_1()
+        .border_color(Palette::border())
         .child(
-            h_flex()
+            v_flex()
                 .w_full()
-                .justify_between()
-                .items_center()
-                .child(evidence_metadata_row(&obs, active_month, local_offset))
+                .gap(Spacing::XS)
+                .when(obs.is_quote, |el| {
+                    el.p(Spacing::SM)
+                        .rounded(Radius::SM)
+                        .bg(Palette::quote_bg())
+                })
                 .child(
                     h_flex()
-                        .gap(Spacing::XS)
+                        .w_full()
+                        .justify_between()
                         .items_center()
+                        .gap(Spacing::SM)
+                        .child(evidence_metadata_row(&obs, active_month, local_offset))
                         .child(
-                            Button::new(SharedString::from(format!(
-                                "prog-toggle-used-{group_id}-{obs_id}"
-                            )))
-                            .xsmall()
-                            .when_else(is_used, |btn| btn.primary(), |btn| btn.ghost())
-                            .label(if is_used { "Used ✓" } else { "Mark Used" })
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.toggle_report_observation_used(obs_id, !is_used, cx);
-                                },
-                            )),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!(
-                                "prog-remove-{group_id}-{obs_id}"
-                            )))
-                            .xsmall()
-                            .ghost()
-                            .label("Remove")
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.remove_observation_from_collation_group(
-                                        group_id, obs_id, cx,
-                                    );
-                                },
-                            )),
+                            h_flex()
+                                .flex_shrink_0()
+                                .gap(Spacing::XS)
+                                .items_center()
+                                .child(render_used_toggle_pill(
+                                    SharedString::from(format!(
+                                        "prog-toggle-used-{group_id}-{obs_id}"
+                                    )),
+                                    obs_id,
+                                    is_used,
+                                    reduced_motion,
+                                    cx,
+                                ))
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "prog-remove-{group_id}-{obs_id}"
+                                    )))
+                                    .xsmall()
+                                    .ghost()
+                                    .label("Remove")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove_observation_from_collation_group(
+                                            group_id, obs_id, cx,
+                                        );
+                                    })),
+                                ),
                         ),
-                ),
+                )
+                .child(
+                    div()
+                        .text_size(FontSize::SM)
+                        .line_height(relative(1.5))
+                        .text_color(Palette::text_primary())
+                        .child(obs.raw_text),
+                )
+                .when(!obs.domain_tags.is_empty(), |row| {
+                    row.child(domain_tag_pills(&obs.domain_tags))
+                }),
         )
-        .child(
-            div()
-                .text_size(FontSize::SM)
-                .text_color(Palette::text_primary())
-                .child(obs.raw_text),
-        )
-        .child(domain_tag_pills(&obs.domain_tags))
         .into_any_element()
 }
 
@@ -230,7 +250,14 @@ pub fn render_duplicate_cluster_card(
         .state
         .report_studio
         .is_duplicate_cluster_expanded(group_id);
+    let progress = shell
+        .motion
+        .duplicate_cluster_progress(group_id, expanded, shell.motion_frame_now)
+        .clamp(0.0, 1.0);
+    let reduced_motion = shell.motion.reduced_motion;
+    let show_body = expanded || progress > DUPLICATE_CLUSTER_VISIBLE_EPSILON;
     let count = view.observations.len();
+    let animated_max_h = (count.max(1) as f32 * DUPLICATE_CLUSTER_ESTIMATED_ROW_HEIGHT) * progress;
     let label = if count == 1 {
         "1 folded duplicate".to_owned()
     } else {
@@ -240,7 +267,6 @@ pub fn render_duplicate_cluster_card(
     v_flex()
         .w_full()
         .p(Spacing::SM)
-        .gap(Spacing::SM)
         .rounded(Radius::MD)
         .bg(Palette::surface_subtle())
         .border_1()
@@ -285,53 +311,80 @@ pub fn render_duplicate_cluster_card(
                         })),
                 ),
         )
-        .when(expanded, |el| {
-            el.child(v_flex().w_full().gap(Spacing::XS).children(
-                view.observations.into_iter().map(|obs| {
-                    let obs_id = obs.id;
-                    let timestamp_label =
-                        format_local_date_time_label(&obs.observed_at, local_offset);
-                    v_flex()
-                        .w_full()
-                        .p(Spacing::SM)
-                        .gap(Spacing::XS)
-                        .rounded(Radius::SM)
-                        .bg(Palette::canvas())
-                        .border_1()
-                        .border_color(Palette::border())
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .justify_between()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .text_size(FontSize::XS)
-                                        .text_color(Palette::text_muted())
-                                        .child(timestamp_label),
-                                )
-                                .child(
-                                    Button::new(SharedString::from(format!(
-                                        "unfold-dup-{group_id}-{obs_id}"
-                                    )))
-                                    .xsmall()
-                                    .ghost()
-                                    .label("Un-fold")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.remove_observation_from_collation_group(
-                                            group_id, obs_id, cx,
-                                        );
-                                    })),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(FontSize::SM)
-                                .text_color(Palette::text_secondary())
-                                .child(obs.raw_text),
-                        )
-                }),
-            ))
+        .when(show_body, |el| {
+            // Clip vertically only while unfolding/collapsing; release `max_h` once settled
+            // open (or under reduced motion) so arbitrarily tall observations never clip.
+            el.child(
+                div()
+                    .w_full()
+                    .opacity(progress)
+                    .when(
+                        !reduced_motion && progress < DUPLICATE_CLUSTER_SETTLED_EPSILON,
+                        |wrap| wrap.overflow_hidden().max_h(px(animated_max_h)),
+                    )
+                    .child(v_flex().w_full().pt(Spacing::SM).gap(Spacing::SM).children(
+                        view.observations.into_iter().map(|obs| {
+                            render_duplicate_cluster_member(
+                                obs,
+                                group_id,
+                                expanded,
+                                local_offset,
+                                cx,
+                            )
+                        }),
+                    )),
+            )
         })
+        .into_any_element()
+}
+
+fn render_duplicate_cluster_member(
+    obs: Observation,
+    group_id: GroupId,
+    interactive: bool,
+    local_offset: time::UtcOffset,
+    cx: &mut Context<AppShell>,
+) -> AnyElement {
+    let obs_id = obs.id;
+    let timestamp_label = format_local_date_time_label(&obs.observed_at, local_offset);
+
+    v_flex()
+        .w_full()
+        .pt(Spacing::SM)
+        .gap(Spacing::XS)
+        .border_t_1()
+        .border_color(Palette::border())
+        .child(
+            h_flex()
+                .w_full()
+                .justify_between()
+                .items_center()
+                .child(
+                    div()
+                        .text_size(FontSize::XS)
+                        .text_color(Palette::text_muted())
+                        .child(timestamp_label),
+                )
+                .child(
+                    Button::new(SharedString::from(format!(
+                        "unfold-dup-{group_id}-{obs_id}"
+                    )))
+                    .xsmall()
+                    .ghost()
+                    .label("Un-fold")
+                    .when(interactive, |btn| {
+                        btn.on_click(cx.listener(move |this, _, _, cx| {
+                            this.remove_observation_from_collation_group(group_id, obs_id, cx);
+                        }))
+                    }),
+                ),
+        )
+        .child(
+            div()
+                .text_size(FontSize::SM)
+                .line_height(relative(1.5))
+                .text_color(Palette::text_secondary())
+                .child(obs.raw_text),
+        )
         .into_any_element()
 }

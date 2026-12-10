@@ -9,11 +9,10 @@ use crate::views::app_shell::AppShell;
 
 pub fn render_roster_column(shell: &AppShell, cx: &mut Context<AppShell>) -> impl IntoElement {
     let (done_count, total_count) = shell.state.report_studio_progress();
-    let progress_ratio = if total_count == 0 {
-        0.0_f32
-    } else {
-        (done_count as f32 / total_count as f32).clamp(0.0, 1.0)
-    };
+    let motion_now = shell.motion_frame_now;
+    let animated_ratio = shell.motion.report_progress_ratio(motion_now);
+    let is_complete = total_count > 0 && done_count == total_count;
+    let completion_pulse = shell.motion.completion_pulse_intensity(motion_now);
     let selected_student_id = shell.state.report_studio.selected_student_id;
     let filtered: Vec<_> = shell
         .state
@@ -46,16 +45,27 @@ pub fn render_roster_column(shell: &AppShell, cx: &mut Context<AppShell>) -> imp
                             div()
                                 .text_size(FontSize::XS)
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(Palette::text_muted())
-                                .child("CLASS PROGRESS"),
+                                .text_color(Palette::text_secondary())
+                                .child("Class Progress"),
                         )
-                        .child(
-                            div()
+                        .child({
+                            let mut badge = div()
+                                .py(px(1.0))
+                                .rounded(Radius::PILL)
+                                .border_1()
                                 .text_size(FontSize::XS)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(Palette::accent())
-                                .child(format!("{done_count} / {total_count} Done")),
-                        ),
+                                .child(format!("{done_count} / {total_count} Done"));
+                            if is_complete {
+                                let (pill_bg, pill_border) =
+                                    Palette::completion_pill_colors(completion_pulse);
+                                badge = badge.px(px(7.0)).bg(pill_bg).border_color(pill_border);
+                            } else {
+                                badge = badge.border_color(Palette::transparent());
+                            }
+                            badge
+                        }),
                 )
                 .child(
                     div()
@@ -67,7 +77,7 @@ pub fn render_roster_column(shell: &AppShell, cx: &mut Context<AppShell>) -> imp
                         .child(
                             div()
                                 .h_full()
-                                .w(relative(progress_ratio))
+                                .w(relative(animated_ratio))
                                 .rounded(Radius::PILL)
                                 .bg(Palette::accent()),
                         ),
@@ -89,11 +99,16 @@ pub fn render_roster_column(shell: &AppShell, cx: &mut Context<AppShell>) -> imp
                 .gap(px(4.0))
                 .overflow_y_scrollbar()
                 .child(if filtered.is_empty() {
+                    let empty_message = if shell.state.report_roster.is_empty() {
+                        "No active Students in this Class yet."
+                    } else {
+                        "No Students match this filter."
+                    };
                     div()
                         .py(Spacing::MD)
                         .text_size(FontSize::XS)
                         .text_color(Palette::text_muted())
-                        .child("No matching students.")
+                        .child(empty_message)
                         .into_any_element()
                 } else {
                     v_flex()
@@ -142,9 +157,13 @@ pub fn render_roster_column(shell: &AppShell, cx: &mut Context<AppShell>) -> imp
                             if is_selected {
                                 row = row
                                     .bg(Palette::accent_soft())
-                                    .border_color(Palette::accent());
+                                    .border_color(Palette::accent())
+                                    .hover(|s| s.bg(Palette::accent_soft()));
                             } else {
-                                row = row.bg(Palette::surface()).border_color(Palette::surface());
+                                row = row
+                                    .bg(Palette::surface())
+                                    .border_color(Palette::surface())
+                                    .hover(|s| s.bg(Palette::surface_hover()));
                             }
 
                             row.child(
@@ -182,10 +201,11 @@ pub fn render_roster_column(shell: &AppShell, cx: &mut Context<AppShell>) -> imp
                                                 div()
                                                     .text_size(FontSize::XS)
                                                     .text_color(Palette::text_muted())
-                                                    .child(format!(
-                                                        "{} notes",
-                                                        entry.observation_count
-                                                    )),
+                                                    .child(if entry.observation_count == 1 {
+                                                        "1 note".to_owned()
+                                                    } else {
+                                                        format!("{} notes", entry.observation_count)
+                                                    }),
                                             ),
                                     ),
                             )

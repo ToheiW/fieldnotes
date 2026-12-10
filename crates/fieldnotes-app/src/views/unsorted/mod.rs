@@ -7,7 +7,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::*;
 
-use crate::state::{format_local_time_label, inbox_source_label};
+use crate::state::{format_local_date_time_label, inbox_source_label};
 use crate::theme::{FontSize, Palette, Radius, Spacing};
 use crate::views::app_shell::AppShell;
 
@@ -23,6 +23,8 @@ pub fn render_unsorted_view(shell: &AppShell, cx: &mut Context<AppShell>) -> imp
     v_flex()
         .id("unsorted-inbox-view")
         .flex_1()
+        .min_h_0()
+        .h_full()
         .w_full()
         .max_w(px(760.0))
         .gap(Spacing::LG)
@@ -31,9 +33,35 @@ pub fn render_unsorted_view(shell: &AppShell, cx: &mut Context<AppShell>) -> imp
         .child(if items.is_empty() {
             render_empty_unsorted_card().into_any_element()
         } else {
+            let count = items.len();
+            let count_label = if count == 1 {
+                "1 item".to_owned()
+            } else {
+                format!("{count} items")
+            };
             v_flex()
                 .w_full()
                 .gap(Spacing::MD)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(Spacing::SM)
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(FontSize::SM)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(Palette::text_secondary())
+                                .child("Waiting to Triage"),
+                        )
+                        .child(
+                            div()
+                                .text_size(FontSize::XS)
+                                .text_color(Palette::text_muted())
+                                .child(count_label),
+                        )
+                        .child(div().flex_1().h(px(1.0)).bg(Palette::border())),
+                )
                 .children(items.iter().map(|item| {
                     let is_triaging = triaging
                         .as_ref()
@@ -87,7 +115,8 @@ fn render_inbox_item_card(
 ) -> impl IntoElement {
     let item_for_triage = item.clone();
     let item_id = item.id;
-    let time_label = format_local_time_label(&item.captured_at, shell.local_offset);
+    let is_confirming_dismiss = shell.state.confirming_dismiss_inbox_id == Some(item_id);
+    let time_label = format_local_date_time_label(&item.captured_at, shell.local_offset);
     let source_label = inbox_source_label(item.source);
 
     v_flex()
@@ -103,6 +132,7 @@ fn render_inbox_item_card(
                 .w_full()
                 .justify_between()
                 .items_center()
+                .gap(Spacing::SM)
                 .child(
                     h_flex()
                         .gap(Spacing::SM)
@@ -125,12 +155,53 @@ fn render_inbox_item_card(
                                 .child(time_label),
                         ),
                 )
-                .child(
+                .child(if is_confirming_dismiss {
                     h_flex()
+                        .flex_shrink_0()
                         .gap(Spacing::XS)
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(FontSize::XS)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(Palette::danger())
+                                .child("Dismiss?"),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!(
+                                "inbox-dismiss-confirm-{item_id}"
+                            )))
+                            .danger()
+                            .xsmall()
+                            .label("Confirm")
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.dismiss_inbox_item(item_id, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!(
+                                "inbox-dismiss-cancel-{item_id}"
+                            )))
+                            .ghost()
+                            .xsmall()
+                            .label("Cancel")
+                            .on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.state.cancel_dismiss_inbox_item();
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .into_any_element()
+                } else {
+                    h_flex()
+                        .flex_shrink_0()
+                        .gap(Spacing::XS)
+                        .items_center()
                         .child(
                             Button::new(SharedString::from(format!("inbox-triage-{item_id}")))
-                                .primary()
                                 .small()
                                 .label("Triage")
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -143,14 +214,18 @@ fn render_inbox_item_card(
                                 .small()
                                 .label("Dismiss")
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.dismiss_inbox_item(item_id, cx);
+                                    this.state.request_dismiss_inbox_item(item_id);
+                                    cx.notify();
                                 })),
-                        ),
-                ),
+                        )
+                        .into_any_element()
+                }),
         )
         .child(
             div()
+                .w_full()
                 .text_size(FontSize::BASE)
+                .line_height(relative(1.5))
                 .text_color(Palette::text_primary())
                 .child(item.raw_text.clone()),
         )

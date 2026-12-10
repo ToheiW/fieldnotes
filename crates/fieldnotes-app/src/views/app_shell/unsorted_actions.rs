@@ -126,9 +126,10 @@ impl AppShell {
                         Err(err) => {
                             let message = err.to_string();
                             if let Some(triage) = this.state.triaging_inbox.as_mut() {
-                                triage.set_error(message.clone());
+                                triage.set_error(message);
+                            } else {
+                                this.state.set_error(message);
                             }
-                            this.state.set_error(message);
                         }
                     }
                     cx.notify();
@@ -153,7 +154,23 @@ impl AppShell {
         {
             self.state.cancel_triage_inbox_item();
         }
-        self.apply_snapshot_reply(reply_rx, cx);
+        cx.spawn(async move |weak, cx| {
+            if let Ok(result) = reply_rx.recv_async().await {
+                let _ = weak.update(cx, |this, cx| {
+                    match result {
+                        Ok(snapshot) => {
+                            if this.state.confirming_dismiss_inbox_id == Some(id) {
+                                this.state.cancel_dismiss_inbox_item();
+                            }
+                            this.apply_workspace_snapshot(snapshot, cx);
+                        }
+                        Err(err) => this.state.set_error(err.to_string()),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn sync_active_triage_inputs_to_state(&mut self, cx: &Context<Self>) {
@@ -182,8 +199,10 @@ impl AppShell {
         else {
             return;
         };
-        self.triage_text_input
-            .update(cx, |i, cx| i.set_value(draft.raw_text, window, cx));
+        self.triage_text_input.update(cx, |i, cx| {
+            i.set_value(draft.raw_text, window, cx);
+            i.focus(window, cx);
+        });
         self.triage_context_input
             .update(cx, |i, cx| i.set_value(draft.context_text, window, cx));
         self.triage_custom_date_input

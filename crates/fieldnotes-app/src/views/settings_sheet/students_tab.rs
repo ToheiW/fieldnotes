@@ -1,6 +1,6 @@
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{Sizable, h_flex, v_flex};
+use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -8,7 +8,7 @@ use crate::theme::{AVATAR_COLOR_TOKENS, FontSize, Palette, Radius, Spacing, sema
 use crate::views::app_shell::AppShell;
 use crate::views::components::color_token_picker;
 
-use super::section_label;
+use super::{field_label, section_label};
 
 pub(super) fn render_students_tab(
     shell: &AppShell,
@@ -25,6 +25,18 @@ pub(super) fn render_students_tab(
     let editing_id = shell.state.editing_student_id;
     let selected_color = shell.student_avatar_color.clone();
     let students = shell.state.students.clone();
+    let full_empty = shell
+        .student_full_name_input
+        .read(cx)
+        .value()
+        .trim()
+        .is_empty();
+    let short_empty = shell
+        .student_short_name_input
+        .read(cx)
+        .value()
+        .trim()
+        .is_empty();
 
     v_flex()
         .gap(Spacing::LG)
@@ -45,13 +57,17 @@ pub(super) fn render_students_tab(
                     h_flex()
                         .gap(Spacing::SM)
                         .child(
-                            div()
+                            v_flex()
                                 .flex_1()
+                                .gap(Spacing::XS)
+                                .child(field_label("Full Name"))
                                 .child(Input::new(&shell.student_full_name_input)),
                         )
                         .child(
-                            div()
-                                .w(px(140.0))
+                            v_flex()
+                                .w(px(160.0))
+                                .gap(Spacing::XS)
+                                .child(field_label("Short Name (@mention)"))
                                 .child(Input::new(&shell.student_short_name_input)),
                         ),
                 )
@@ -59,25 +75,34 @@ pub(super) fn render_students_tab(
                     h_flex()
                         .gap(Spacing::SM)
                         .child(
-                            div()
+                            v_flex()
                                 .flex_1()
+                                .gap(Spacing::XS)
+                                .child(field_label("Nickname (optional)"))
                                 .child(Input::new(&shell.student_nickname_input)),
                         )
                         .child(
-                            div()
-                                .w(px(140.0))
+                            v_flex()
+                                .w(px(160.0))
+                                .gap(Spacing::XS)
+                                .child(field_label("Pronouns"))
                                 .child(Input::new(&shell.student_pronouns_input)),
                         ),
                 )
-                .child(color_token_picker(
-                    "student-color",
-                    AVATAR_COLOR_TOKENS,
-                    &selected_color,
-                    |this, token| {
-                        this.student_avatar_color = token.to_owned();
-                    },
-                    cx,
-                ))
+                .child(
+                    v_flex()
+                        .gap(Spacing::XS)
+                        .child(field_label("Avatar Color"))
+                        .child(color_token_picker(
+                            "student-color",
+                            AVATAR_COLOR_TOKENS,
+                            &selected_color,
+                            |this, token| {
+                                this.student_avatar_color = token.to_owned();
+                            },
+                            cx,
+                        )),
+                )
                 .child(
                     h_flex()
                         .gap(Spacing::SM)
@@ -90,6 +115,7 @@ pub(super) fn render_students_tab(
                                 } else {
                                     "Add Student"
                                 })
+                                .disabled(full_empty || short_empty)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.submit_student_form(window, cx);
                                 })),
@@ -111,19 +137,37 @@ pub(super) fn render_students_tab(
             v_flex()
                 .gap(Spacing::SM)
                 .child(section_label(&format!("Roster · {}", class.name)))
+                .when(students.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .text_size(FontSize::SM)
+                            .text_color(Palette::text_muted())
+                            .child("No Students in this Class yet — add your roster above."),
+                    )
+                })
                 .children(students.into_iter().map(|student| {
                     let id = student.id;
                     let is_active = student.active;
+                    let is_editing = editing_id == Some(id);
                     let (bg, fg) = semantic_pill_colors(&student.avatar_color);
+                    let meta = format_student_meta(&student);
                     let student_for_edit = student.clone();
                     h_flex()
                         .w_full()
                         .px(Spacing::MD)
                         .py(Spacing::SM)
                         .rounded(Radius::MD)
-                        .bg(Palette::surface())
+                        .bg(if is_editing {
+                            Palette::accent_soft()
+                        } else {
+                            Palette::surface()
+                        })
                         .border_1()
-                        .border_color(Palette::border())
+                        .border_color(if is_editing {
+                            Palette::accent()
+                        } else {
+                            Palette::border()
+                        })
                         .justify_between()
                         .items_center()
                         .child(
@@ -153,12 +197,14 @@ pub(super) fn render_students_tab(
                                                 })
                                                 .child(student.full_name.clone()),
                                         )
-                                        .child(
-                                            div()
-                                                .text_size(FontSize::XS)
-                                                .text_color(Palette::text_muted())
-                                                .child(format_student_meta(&student)),
-                                        ),
+                                        .when(!meta.is_empty(), |this| {
+                                            this.child(
+                                                div()
+                                                    .text_size(FontSize::XS)
+                                                    .text_color(Palette::text_muted())
+                                                    .child(meta),
+                                            )
+                                        }),
                                 ),
                         )
                         .child(
