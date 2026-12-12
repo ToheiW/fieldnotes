@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <!-- macOS HIG squircle clip path (824x824 centered in 1024x1024) -->
+    <clipPath id="squircle-clip">
+      <rect x="100" y="100" width="824" height="824" rx="185.4" ry="185.4"/>
+    </clipPath>
+
+    <!-- Soft macOS dock drop shadow -->
+    <filter id="icon-shadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="18" stdDeviation="18" flood-color="#1A1815" flood-opacity="0.28"/>
+    </filter>
+
+    <!-- Soft card elevation shadow -->
+    <filter id="card-shadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#1A2B21" flood-opacity="0.24"/>
+    </filter>
+
+    <!-- Subtle ribbon shadow -->
+    <filter id="ribbon-shadow" x="-25%" y="-10%" width="150%" height="140%">
+      <feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#3B2408" flood-opacity="0.22"/>
+    </filter>
+
+    <!-- Sage cloth notebook cover gradient (Palette::accent #4F735E -> #3F614E) -->
+    <linearGradient id="cover-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#5B826B"/>
+      <stop offset="50%" stop-color="#4F735E"/>
+      <stop offset="100%" stop-color="#3A5947"/>
+    </linearGradient>
+
+    <!-- Deeper sage spine band gradient -->
+    <linearGradient id="spine-grad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#345140"/>
+      <stop offset="75%" stop-color="#3D5E4B"/>
+      <stop offset="100%" stop-color="#314C3C"/>
+    </linearGradient>
+
+    <!-- Warm parchment card gradient (Palette::surface -> canvas -> surface_subtle) -->
+    <linearGradient id="card-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="60%" stop-color="#FAF8F5"/>
+      <stop offset="100%" stop-color="#F2ECE2"/>
+    </linearGradient>
+
+    <!-- Warm amber bookmark ribbon gradient (Palette::radar_low / star_active) -->
+    <linearGradient id="ribbon-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#E4A34C"/>
+      <stop offset="55%" stop-color="#D9933A"/>
+      <stop offset="100%" stop-color="#B87624"/>
+    </linearGradient>
+
+    <!-- Top inner specular sheen -->
+    <linearGradient id="top-sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.12"/>
+      <stop offset="42%" stop-color="#FFFFFF" stop-opacity="0.0"/>
+      <stop offset="78%" stop-color="#000000" stop-opacity="0.0"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.14"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer squircle with macOS dock shadow -->
+  <g filter="url(#icon-shadow)">
+    <g clip-path="url(#squircle-clip)">
+      <!-- Main sage notebook cover -->
+      <rect x="100" y="100" width="824" height="824" fill="url(#cover-grad)"/>
+
+      <!-- Left cloth spine band -->
+      <rect x="100" y="100" width="136" height="824" fill="url(#spine-grad)"/>
+      <!-- Debossed spine crease (shadow + highlight) -->
+      <rect x="234" y="100" width="5" height="824" fill="#22362B" fill-opacity="0.45"/>
+      <rect x="239" y="100" width="4" height="824" fill="#FFFFFF" fill-opacity="0.14"/>
+
+      <!-- Subtle cover lighting gradient -->
+      <rect x="100" y="100" width="824" height="824" fill="url(#top-sheen)"/>
+
+      <!-- Subtle stacked back-page peek behind the main note card -->
+      <rect x="336" y="256" width="500" height="548" rx="44" fill="#E6E0D6" fill-opacity="0.55"/>
+
+      <!-- Main warm parchment note card -->
+      <g filter="url(#card-shadow)">
+        <rect x="304" y="220" width="516" height="584" rx="46" fill="url(#card-grad)"/>
+        <rect x="305.5" y="221.5" width="513" height="581" rx="44.5" fill="none" stroke="#E6E0D6" stroke-width="3"/>
+      </g>
+
+      <!-- Warm amber bookmark ribbon tucked over top edge of the card -->
+      <g filter="url(#ribbon-shadow)">
+        <path d="M 672 216 L 752 216 L 752 384 L 712 350 L 672 384 Z" fill="url(#ribbon-grad)"/>
+        <!-- Subtle top fold highlight -->
+        <rect x="672" y="216" width="80" height="10" fill="#F6D094" fill-opacity="0.45"/>
+      </g>
+
+      <!-- Milestone 4-point warm amber star mark -->
+      <path d="M 398 308
+               C 402 332, 412 342, 436 346
+               C 412 350, 402 360, 398 384
+               C 394 360, 384 350, 360 346
+               C 384 342, 394 332, 398 308 Z"
+            fill="#D9933A"/>
+
+      <!-- Crisp observation header line beside star -->
+      <rect x="462" y="334" width="166" height="24" rx="12" fill="#262421" fill-opacity="0.82"/>
+
+      <!-- Calm ruled observation lines -->
+      <rect x="364" y="438" width="396" height="22" rx="11" fill="#5E5850" fill-opacity="0.55"/>
+      <rect x="364" y="502" width="356" height="22" rx="11" fill="#5E5850" fill-opacity="0.42"/>
+      <rect x="364" y="566" width="272" height="22" rx="11" fill="#5E5850" fill-opacity="0.32"/>
+
+      <!-- Subtle FieldNotes domain/student tag pills at bottom of card -->
+      <rect x="364" y="654" width="152" height="56" rx="28" fill="#E8F0EB" stroke="#4F735E" stroke-opacity="0.25" stroke-width="3"/>
+      <circle cx="398" cy="682" r="11" fill="#4F735E"/>
+      <rect x="422" y="674" width="68" height="16" rx="8" fill="#4F735E" fill-opacity="0.82"/>
+
+      <rect x="536" y="654" width="136" height="56" rx="28" fill="#FBF2E1" stroke="#E9D7B4" stroke-width="3"/>
+      <circle cx="570" cy="682" r="11" fill="#D9933A"/>
+      <rect x="594" y="674" width="52" height="16" rx="8" fill="#82571C" fill-opacity="0.72"/>
+
+      <!-- Subtle macOS outer rim highlight -->
+      <rect x="102" y="102" width="820" height="820" rx="183.4" ry="183.4" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="4"/>
+    </g>
+  </g>
+</svg>
